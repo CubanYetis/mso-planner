@@ -11,6 +11,10 @@ type Preferences struct {
 	Fuel    Want
 	EV      Want
 	DogWalk Want
+
+	// Detour includes stops off the route (within a few km), not just those
+	// on it. Off by default: most journeys want on-route stops only.
+	Detour bool
 }
 
 // Want is how much the traveller cares about one facility.

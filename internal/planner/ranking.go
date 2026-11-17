@@ -27,11 +27,14 @@ func checklist(f models.Facilities, prefs Preferences) []check {
 	}
 }
 
-// Filter drops the services missing anything the traveller requires. Order
-// is preserved.
+// Filter drops the services missing anything the traveller requires, and
+// those off the route unless they accept a detour. Order is preserved.
 func Filter(services []RouteService, prefs Preferences) []RouteService {
 	var out []RouteService
 	for _, s := range services {
+		if !prefs.Detour && !s.OnRoute() {
+			continue
+		}
 		if meetsRequirements(s.Facilities, prefs) {
 			out = append(out, s)
 		}

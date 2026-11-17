@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
@@ -77,5 +78,34 @@ func TestServicesNearRouteFiltersDirection(t *testing.T) {
 	want := []string{"northbound-side", "online-both"}
 	if !reflect.DeepEqual(order, want) {
 		t.Errorf("order = %v, want %v", order, want)
+	}
+}
+
+// TestServicesNearRouteOffRoute checks how far off the route each service
+// is recorded as, on a due-north route along longitude -1. At latitude 52.5
+// a degree of longitude is about 67.7 km.
+func TestServicesNearRouteOffRoute(t *testing.T) {
+	route := []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}
+	services := []models.ServiceArea{
+		{Slug: "on-line", Latitude: 52.2, Longitude: -1},
+		{Slug: "half-km", Latitude: 52.4, Longitude: -1.0074},
+		{Slug: "three-km", Latitude: 52.6, Longitude: -1.0443},
+	}
+	want := map[string]float64{"on-line": 0, "half-km": 500, "three-km": 3000}
+	got := ServicesNearRoute(services, route)
+	if len(got) != len(services) {
+		t.Fatalf("matched %d services, want %d", len(got), len(services))
+	}
+	for _, s := range got {
+		if diff := math.Abs(s.OffRouteMeters - want[s.Slug]); diff > 20 {
+			t.Errorf("%s: OffRouteMeters = %.0f, want %.0f", s.Slug, s.OffRouteMeters, want[s.Slug])
+		}
+	}
+}
+
+func TestDetourKM(t *testing.T) {
+	s := RouteService{OffRouteMeters: 3000}
+	if got := s.DetourKM(); got != 6 {
+		t.Errorf("DetourKM = %v, want 6 (there and back)", got)
 	}
 }

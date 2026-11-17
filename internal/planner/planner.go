@@ -17,14 +17,14 @@ import (
 
 // RouteService is a ServiceArea plus where it falls on the planned route,
 // so callers can show stops in journey order, and how it ranks for the
-// traveller. AlongMeters is 0 when no route was planned; Rank and Reasons
-// are unset until Rank is called.
+// traveller. AlongMeters and OffRouteMeters are 0 when no route was
+// planned; Rank and Reasons are unset until Rank is called.
 type RouteService struct {
 	models.ServiceArea
-	AlongMeters float64
-	Rank        int      // 1 is the best stop on the route
-	Reasons     []string // why it ranks where it does, for badges
-
+	AlongMeters    float64
+	OffRouteMeters float64  // straight-line distance from the route line
+	Rank           int      // 1 is the best stop on the route
+	Reasons        []string // why it ranks where it does, for badges
 }
 
 // AlongKM is AlongMeters in kilometres, for display.
@@ -32,7 +32,29 @@ func (s RouteService) AlongKM() float64 {
 	return s.AlongMeters / 1000
 }
 
+// OnRoute reports whether the service is close enough to the route line to
+// count as on it: no meaningful detour to reach it.
+func (s RouteService) OnRoute() bool {
+	return s.OffRouteMeters <= onRouteMeters
+}
+
+// DetourKM is a crude guess at the extra distance to visit the service:
+// straight there and straight back. Real roads are longer, so this is an
+// underestimate; a real figure needs a route per stop, which waits for a
+// self-hosted OSRM.
+func (s RouteService) DetourKM() float64 {
+	return 2 * s.OffRouteMeters / 1000
+}
+
+// routeMatchDistanceMeters is the widest a service can be from the route and
+// still be considered at all, when the traveller accepts detours.
 const routeMatchDistanceMeters = 5000
+
+// onRouteMeters is how far from the route line a service can be and still
+// count as on the route. It has to absorb both the service's own size (a
+// big site's coordinates can sit hundreds of metres off the carriageway)
+// and geocoding error, so it's generous; tune it against real routes.
+const onRouteMeters = 1000
 
 // ServicesNearRoute returns the services within the matching distance of the
 // route that serve the direction of travel, ordered by how far along the
@@ -48,7 +70,7 @@ func ServicesNearRoute(services []models.ServiceArea, geometry []geo.Point) []Ro
 		if !ok || m.distMeters > routeMatchDistanceMeters {
 			continue
 		}
-		out = append(out, RouteService{ServiceArea: sa, AlongMeters: m.alongMeters})
+		out = append(out, RouteService{ServiceArea: sa, AlongMeters: m.alongMeters, OffRouteMeters: m.distMeters})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].AlongMeters < out[j].AlongMeters })
 	return out
