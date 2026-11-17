@@ -79,6 +79,7 @@ type dashboardData struct {
 	WithEV          int
 	Filters         dashboardFilters
 	PrefControls    []prefControl
+	Detour          bool
 	Services        []planner.RouteService
 	Error           string
 	Route           routeData
@@ -241,6 +242,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			WithEV:          withEV,
 			Filters:         filters,
 			PrefControls:    prefControls(prefs),
+			Detour:          prefs.Detour,
 			Services:        services,
 			Route:           route,
 			RouteGeometryJS: routeJSON,
@@ -287,12 +289,13 @@ func prefControls(p planner.Preferences) []prefControl {
 // parsePreferences reads the traveller's preferences from the search form:
 // "prefer" or "require" per facility, anything else meaning don't care.
 // "on" and "1" mean require, so links from when these were checkboxes still
-// work.
+// work. detour is a checkbox, so "on" when ticked and absent otherwise.
 func parsePreferences(query url.Values) planner.Preferences {
 	return planner.Preferences{
 		Fuel:    parseWant(query.Get("fuel")),
 		EV:      parseWant(query.Get("ev")),
 		DogWalk: parseWant(query.Get("dog")),
+		Detour:  query.Get("detour") == "on",
 	}
 }
 

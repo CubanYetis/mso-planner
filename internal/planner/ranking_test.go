@@ -66,6 +66,21 @@ func TestFilter(t *testing.T) {
 	}
 }
 
+func TestFilterDetour(t *testing.T) {
+	services := []RouteService{
+		{ServiceArea: models.ServiceArea{Slug: "on-route"}, OffRouteMeters: 200},
+		{ServiceArea: models.ServiceArea{Slug: "edge"}, OffRouteMeters: onRouteMeters},
+		{ServiceArea: models.ServiceArea{Slug: "off-route"}, OffRouteMeters: 3000},
+		{ServiceArea: models.ServiceArea{Slug: "no-route"}}, // no route planned: 0
+	}
+	if got, want := slugs(Filter(services, Preferences{})), []string{"on-route", "edge", "no-route"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("without detour: got %v, want %v", got, want)
+	}
+	if got, want := slugs(Filter(services, Preferences{Detour: true})), []string{"on-route", "edge", "off-route", "no-route"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("with detour: got %v, want %v", got, want)
+	}
+}
+
 func TestRankKeepsJourneyOrder(t *testing.T) {
 	in := []RouteService{svc("first", 1, nothing), svc("second", 5, nothing), svc("third", 3, nothing)}
 	got := Rank(in, Preferences{})

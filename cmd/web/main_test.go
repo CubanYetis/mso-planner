@@ -42,6 +42,8 @@ func TestParsePreferences(t *testing.T) {
 		{"dog walk", "dog=prefer", planner.Preferences{DogWalk: planner.Prefer}},
 		{"old checkbox links mean require", "fuel=on&ev=1", planner.Preferences{Fuel: planner.Require, EV: planner.Require}},
 		{"other values mean don't care", "fuel=yes&ev=0&dog=REQUIRE", planner.Preferences{}},
+		{"detour ticked", "detour=on", planner.Preferences{Detour: true}},
+		{"detour other values", "detour=off", planner.Preferences{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,8 +62,8 @@ func TestParsePreferences(t *testing.T) {
 // preferences that produced the results, so a second search keeps them.
 func TestTemplateKeepsPreferences(t *testing.T) {
 	var buf bytes.Buffer
-	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer}
-	if err := templates.ExecuteTemplate(&buf, "index.html", dashboardData{PrefControls: prefControls(prefs)}); err != nil {
+	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true}
+	if err := templates.ExecuteTemplate(&buf, "index.html", dashboardData{PrefControls: prefControls(prefs), Detour: prefs.Detour}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,8 +76,33 @@ func TestTemplateKeepsPreferences(t *testing.T) {
 			q.Set(m[1], m[2])
 		}
 	}
+	// A ticked checkbox submits "on".
+	if regexp.MustCompile(`<input id="detour" name="detour" type="checkbox" checked>`).MatchString(buf.String()) {
+		q.Set("detour", "on")
+	}
 	if got := parsePreferences(q); got != prefs {
 		t.Errorf("form re-submits as %+v, want %+v (selected: %v)", got, prefs, q)
+	}
+}
+
+// TestTemplateShowsDetour checks on-route stops say so and off-route ones
+// show the estimate.
+func TestTemplateShowsDetour(t *testing.T) {
+	var buf bytes.Buffer
+	data := dashboardData{
+		Services: []planner.RouteService{
+			{ServiceArea: models.ServiceArea{Name: "On"}, OffRouteMeters: 300},
+			{ServiceArea: models.ServiceArea{Name: "Off"}, OffRouteMeters: 2600},
+		},
+		Route: routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}},
+	}
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"<td>On route</td>", "<td>~5.2 km</td>"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %s", want)
+		}
 	}
 }
 
@@ -107,9 +134,9 @@ func TestTemplateShowsRankAndReasons(t *testing.T) {
 func TestSelectServicesLimitKeepsBestRanked(t *testing.T) {
 	route := []geo.Point{{Lat: 52, Lon: -1}, {Lat: 52, Lon: 0}}
 	listed := []models.ServiceArea{
-		{Slug: "first", Latitude: 52.01, Longitude: -0.8, MSOrating: 2},
-		{Slug: "middle", Latitude: 52.01, Longitude: -0.5, MSOrating: 5},
-		{Slug: "last", Latitude: 52.01, Longitude: -0.2, MSOrating: 4},
+		{Slug: "first", Latitude: 52.001, Longitude: -0.8, MSOrating: 2},
+		{Slug: "middle", Latitude: 52.001, Longitude: -0.5, MSOrating: 5},
+		{Slug: "last", Latitude: 52.001, Longitude: -0.2, MSOrating: 4},
 	}
 	got := selectServices(listed, route, planner.Preferences{}, 2)
 	var slugs []string
@@ -132,5 +159,21 @@ func TestSelectServicesLimitAfterFilter(t *testing.T) {
 	got := selectServices(listed, nil, planner.Preferences{DogWalk: planner.Require}, 1)
 	if len(got) != 1 || got[0].Slug != "b-dog" {
 		t.Errorf("got %+v, want just b-dog", got)
+	}
+}
+
+// TestSelectServicesLimitAfterDetour checks an off-route stop can't take a
+// limited slot when detours are off, however well it rates.
+func TestSelectServicesLimitAfterDetour(t *testing.T) {
+	route := []geo.Point{{Lat: 52, Lon: -1}, {Lat: 52, Lon: 0}}
+	listed := []models.ServiceArea{
+		{Slug: "off-route", Latitude: 52.03, Longitude: -0.5, MSOrating: 5}, // ~3 km off
+		{Slug: "on-route", Latitude: 52.001, Longitude: -0.4, MSOrating: 1},
+	}
+	if got := selectServices(listed, route, planner.Preferences{}, 1); len(got) != 1 || got[0].Slug != "on-route" {
+		t.Errorf("detour off: got %+v, want just on-route", got)
+	}
+	if got := selectServices(listed, route, planner.Preferences{Detour: true}, 1); len(got) != 1 || got[0].Slug != "off-route" {
+		t.Errorf("detour on: got %+v, want just off-route (better rated)", got)
 	}
 }

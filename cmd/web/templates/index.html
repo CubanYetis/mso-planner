@@ -72,6 +72,10 @@
             </select>
           </div>
           {{end}}
+          <div>
+            <label><input id="detour" name="detour" type="checkbox"{{if .Detour}} checked{{end}}>Include stops off the route</label>
+            <span class="small">Up to 5 km away; detour shown is a rough there-and-back.</span>
+          </div>
         </div>
         <div class="form-row">
           <div>
@@ -120,7 +124,7 @@
           <tr>
             <th>Name</th>
             <th>Road</th>
-            {{if $.Route.Geometry}}<th>Along route</th><th>Rank</th><th>Why</th>{{end}}
+            {{if $.Route.Geometry}}<th>Along route</th><th>Detour</th><th>Rank</th><th>Why</th>{{end}}
             <th>Operator</th>
             <th>Rating</th>
             <th>Fuel</th>
@@ -136,6 +140,7 @@
             <td>{{.Road}}</td>
             {{if $.Route.Geometry}}
             <td>{{printf "%.0f km" .AlongKM}}</td>
+            <td>{{if .OnRoute}}On route{{else}}{{printf "~%.1f km" .DetourKM}}{{end}}</td>
             <td>#{{.Rank}}</td>
             <td>{{range .Reasons}}<span class="badge">{{.}}</span> {{end}}</td>
             {{end}}
