@@ -46,6 +46,25 @@ haven't been written yet.
 
 ## Local development
 
+### Quick start: `scripts/dev`
+
+`scripts/dev` runs a Postgres container (podman or docker, no Compose needed)
+whose data lives in a named volume, so it survives `down`, `up` and reboots:
+
+```bash
+echo 'MSO_CONTACT=you@example.com' > .env   # gitignored; see the table below
+scripts/dev up        # Postgres on localhost:5432, databases mso and mso_test
+scripts/dev scrape    # once, to load data: 2-4 hours
+scripts/dev web       # http://localhost:8080, restarts on .go/.html changes
+scripts/dev down      # stop; data kept
+```
+
+`scripts/dev` alone lists the rest (`test`, `psql`, `status`, `env`,
+`backfill`, `destroy`). It uses the same port and credentials as
+`docker-compose.yaml` below, so run one or the other, not both.
+
+### Configuration
+
 Config is via environment variables:
 
 | Variable | Required | Purpose |
