@@ -1,5 +1,7 @@
 package planner
 
+import "time"
+
 // Preferences is what the traveller cares about on one journey. Every
 // planning decision that depends on the user reads it from here, passed in
 // explicitly, never from request or session state: that keeps the planner
@@ -15,6 +17,11 @@ type Preferences struct {
 	// Detour includes stops off the route (within a few km), not just those
 	// on it. Off by default: most journeys want on-route stops only.
 	Detour bool
+
+	// StopEvery is how much driving the traveller wants between stops; see
+	// Schedule. Zero means no schedule. The web form defaults it to 2 h, but
+	// the zero value stays "no preferences" here.
+	StopEvery time.Duration
 }
 
 // Want is how much the traveller cares about one facility.
