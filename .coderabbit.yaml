@@ -1,20 +1,442 @@
+# CodeRabbit review configuration.
+# Schema: https://coderabbit.ai/integrations/schema.v2.json
+#
+# Path instructions are deliberately many and narrow: one concern each, so a
+# finding can be traced back to the rule that produced it, and a rule that
+# turns out noisy can be deleted without losing the others.
+
 language: en-GB
+tone_instructions: >-
+  Be concise and direct; no praise or preamble. Assume little Go-specific
+  knowledge: explain each finding's high-level effect, then the simplest fix
+  and what it changes. Say so plainly when the approach itself is wrong.
+early_access: false
+
 reviews:
   profile: assertive
   request_changes_workflow: false
+
+  # Walkthrough: keep it short. This is a one-person project reviewed in
+  # stacked PRs, so reviewer suggestions and decoration add nothing;
+  # sequence diagrams stay, as they help follow request flow.
   high_level_summary: true
+  high_level_summary_instructions: >-
+    A few short bullets saying what changed in behaviour and why, in plain
+    British English. No marketing language, no per-file list.
+  high_level_summary_in_walkthrough: false
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: true
+  estimate_code_review_effort: true
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: true
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+  in_progress_fortune: false
   poem: false
+  review_status: true
+  review_details: true
+  enable_prompt_for_ai_agents: true
+  abort_on_close: true
+
+  auto_title_instructions: >-
+    Imperative mood, sentence case, no trailing full stop, no
+    conventional-commit prefix (e.g. "Add a detour toggle", not
+    "feat: added detour toggle.").
+
+  suggested_labels: true
+  auto_apply_labels: false
+  labeling_instructions:
+    - label: planner
+      instructions: Changes to route matching, ranking, preferences or scheduling in internal/planner.
+    - label: scraper
+      instructions: Changes to scraping motorwayservices.uk, in internal/scraper or cmd/scraper.
+    - label: web
+      instructions: Changes to the web UI, its handlers or templates, in cmd/web.
+    - label: database
+      instructions: Changes to the schema, migrations or queries, in internal/db.
+    - label: geo
+      instructions: Changes to Nominatim or OSRM clients, in internal/geo.
+    - label: deploy
+      instructions: Changes to Kubernetes manifests, Dockerfiles or docker-compose.
+    - label: ci
+      instructions: Changes to GitHub Actions workflows.
+    - label: docs
+      instructions: Changes only to README or other Markdown.
+
+  merge_risk_instructions: >-
+    High risk: changes to the schema or Migrate in internal/db (the web
+    Deployment and scraper CronJob both migrate on start, concurrently,
+    against live data); changes to the scraper's rate limiting or
+    User-Agent; changes to how Nominatim/OSRM are called. Medium risk:
+    ranking or route-matching behaviour, Kubernetes manifests. Low risk:
+    templates and styling, tests only, docs only.
+  security_risk_instructions: >-
+    The web UI is internet-facing behind Traefik with no authentication and
+    no user accounts; it only reads public scraped data. Its user input is
+    the query string (road, operator, start, end, preferences), which
+    reaches SQL and outbound Nominatim/OSRM requests. Postgres is outside
+    the cluster and reachable only from local processes and the cluster's
+    pods. Secrets live only in a gitignored credentials.env feeding a
+    kustomize secretGenerator.
+
   auto_review:
     enabled: true
     drafts: false
+    auto_incremental_review: true
+    # PRs are stacked: each targets the branch below it, not main, and
+    # would otherwise go unreviewed.
+    base_branches:
+      - ".*"
+    ignore_title_keywords:
+      - WIP
+
   path_filters:
     - "!go.sum"
+    - "!**/credentials.env"
+
   path_instructions:
+    # ── Go, everywhere ──────────────────────────────────────────────────
     - path: "**/*.go"
-      instructions: "Prefer simple, explicit code over abstractions. Pass dependencies (e.g. the DB pool) as arguments rather than using globals. Flag missing error handling, unbounded external calls, and untested logic."
+      instructions: >-
+        The author is learning Go from this code. Prefer the simple,
+        obvious construction a newcomer can read and edit over a clever or
+        idiomatic-but-dense one. Flag code that needs Go expertise to
+        follow where a plainer version would do.
+    - path: "**/*.go"
+      instructions: >-
+        No speculative abstraction: flag interfaces with one implementation,
+        config options nobody sets, generic helpers with one or two callers,
+        and function-valued tables where a plain function would do.
+        Duplication of two or three lines is fine.
+    - path: "**/*.go"
+      instructions: >-
+        Dependencies (the DB pool, geo clients, preferences, config) are
+        passed explicitly as arguments. Flag new package-level mutable
+        state, init() side effects, or values smuggled through
+        context.Context. Package-level constants and parsed embedded
+        templates are fine.
+    - path: "**/*.go"
+      instructions: >-
+        Comments should explain why: hidden constraints, invariants,
+        gotchas, heuristics and their limits. Flag comments that only
+        restate what the code does, and non-obvious code with no comment.
+        Do not ask for doc comments on every exported identifier.
+    - path: "**/*.go"
+      instructions: >-
+        Errors are returned with context via fmt.Errorf("...: %w", err), not
+        discarded or logged-and-continued. Flag ignored errors (including
+        `_ =` on calls that can fail) unless a comment says why it's safe.
+        No panics or log.Fatal outside main().
+    - path: "**/*.go"
+      instructions: >-
+        Every outbound network call (HTTP, database) must take the caller's
+        context and be bounded by a timeout. Flag unbounded calls and
+        unbounded loops over external data.
+    - path: "**/*.go"
+      instructions: >-
+        Prefer readability over performance. Don't suggest optimisations
+        for hundreds of services or a single route unless the current code
+        is actually wrong or quadratic in something that grows.
+
+    # ── Tests ───────────────────────────────────────────────────────────
     - path: "**/*_test.go"
-      instructions: "Prefer table-driven tests. Prefer a real Postgres over mocks for database code."
-    - path: "docker-compose.yaml"
-      instructions: "The plaintext Postgres password is a deliberate dev-only credential for a throwaway database. Do not flag it."
+      instructions: >-
+        Prefer table-driven tests with descriptive case names. Each case
+        should test one behaviour.
+    - path: "**/*_test.go"
+      instructions: >-
+        Database code is tested against a real Postgres (MSO_TEST_DSN),
+        skipping when it is unset. Flag mocks or fakes standing in for
+        Postgres, Nominatim or OSRM where a real instance or an
+        httptest.Server would do.
+    - path: "**/*_test.go"
+      instructions: >-
+        Check tests would actually fail if the behaviour broke: flag
+        assertions inside loops over results with no length check, tests
+        that only check err == nil, and expected values computed by the
+        code under test.
+    - path: "**/*_test.go"
+      instructions: >-
+        Tests must be safe to run in parallel packages against one
+        Postgres (go test ./... without -p 1). Flag tests that share
+        tables or rows without isolation, e.g. a fresh schema per test.
+
+    # ── Packages ────────────────────────────────────────────────────────
+    - path: "internal/planner/**"
+      instructions: >-
+        This package is pure: no I/O, no database, no HTTP, no clock, no
+        globals. Callers pass in services, route geometry and Preferences.
+        Flag any import or call that breaks that.
+    - path: "internal/planner/**"
+      instructions: >-
+        Heuristics (on-route distance, detour estimate, direction cones,
+        match window) are named constants with a comment saying what they
+        approximate and where they break down. Flag magic numbers and
+        heuristics presented as exact.
+    - path: "internal/planner/ranking*.go"
+      instructions: >-
+        Ranking must stay explainable to the traveller: every factor that
+        changes a rank must appear in Rank's doc comment and, where it
+        helps the user, in Reasons. Ranks must be distinct and stable.
+        Rank must not reorder or mutate its input; results stay in journey
+        order.
+    - path: "internal/planner/preferences.go"
+      instructions: >-
+        The zero value of Preferences must mean "no preferences". New
+        fields must keep that true, and adding one should need only a
+        field here and a line in checklist (or the equivalent).
+    - path: "internal/db/**"
+      instructions: >-
+        Migrate runs concurrently from the web pod and the scraper against
+        live data. Schema statements must be idempotent and additive (IF
+        NOT EXISTS, no drops or renames without a plan), applied one per
+        transaction under the session advisory lock. Flag statements that
+        take strong locks on tables written to concurrently.
+    - path: "internal/db/**"
+      instructions: >-
+        All SQL takes user input as bound parameters ($1...). Flag any
+        string concatenation or fmt.Sprintf that builds SQL from values.
+    - path: "internal/db/**"
+      instructions: >-
+        A LIMIT applied in SQL before Go-side filtering (route matching,
+        planner.Filter) silently drops results. Flag new queries that do
+        this without a comment acknowledging it.
     - path: "internal/scraper/**"
-      instructions: "The scraper must stay polite to motorwayservices.uk (rate limits, honest User-Agent) and every record must keep its link back to MSO for attribution."
+      instructions: >-
+        The scraper must stay polite to motorwayservices.uk: sequential,
+        rate-limited, honest User-Agent. Flag added parallelism, shorter
+        delays or retries without backoff.
+    - path: "internal/scraper/**"
+      instructions: >-
+        Every scraped record must keep its link back to its
+        motorwayservices.uk page for attribution.
+    - path: "internal/scraper/**"
+      instructions: >-
+        HTML parsing should tolerate missing or reordered page elements:
+        a partly-scraped service is better than a crashed run. Flag
+        selectors whose failure would abort the whole scrape.
+    - path: "internal/geo/**"
+      instructions: >-
+        Nominatim and OSRM are public services with usage policies:
+        at most one request per second, a User-Agent with real contact
+        details, caching of results, backing off on 429/503. Flag anything
+        that weakens these.
+    - path: "cmd/web/**/*.go"
+      instructions: >-
+        No geocoding of service areas in the request path; only the
+        user's start and end are geocoded per request. Service coordinates
+        come from the scraper.
+    - path: "cmd/web/**/*.go"
+      instructions: >-
+        Handlers stay thin: parse the request, call internal packages,
+        render. Flag planning, matching or ranking logic written in
+        cmd/web; it belongs in internal/planner.
+    - path: "cmd/web/**/*.go"
+      instructions: >-
+        Query parameters are a public interface: links people have saved
+        must keep working. Flag renamed or reinterpreted parameters
+        without a fallback for the old spelling.
+    - path: "cmd/web/templates/**"
+      instructions: >-
+        html/template escaping must not be bypassed: template.HTML,
+        template.JS and template.URL only for values the server built
+        itself (e.g. json.Marshal output), never user input.
+    - path: "cmd/web/templates/**"
+      instructions: >-
+        The form must re-render with the values that produced the results,
+        so a second search keeps them. Template field references fail only
+        at runtime; check there's a render test covering new fields.
+
+    # ── Deployment and CI ───────────────────────────────────────────────
+    - path: "deploy/k8s/**"
+      instructions: >-
+        Manifests must apply with `kubectl apply -k` onto the existing
+        cluster without changing anything else on it: no cluster-scoped
+        resources other than the Namespace, no CRDs, no ingress
+        controller or issuer changes. Use the existing traefik
+        IngressClass and letsencrypt-prod ClusterIssuer.
+    - path: "deploy/k8s/**"
+      instructions: >-
+        Containers run as non-root (uid 65532) with a read-only root
+        filesystem, all capabilities dropped, no privilege escalation, and
+        resource requests set. Flag regressions.
+    - path: "deploy/k8s/**"
+      instructions: >-
+        No secrets in the repo. Credentials come only from the gitignored
+        credentials.env via the kustomize secretGenerator; only
+        credentials.env.example, with placeholders, is committed.
+    - path: "deploy/k8s/**"
+      instructions: >-
+        Keep plain kustomize: one directory, no Helm, no overlays until a
+        second environment actually exists.
+    - path: "Dockerfile*"
+      instructions: >-
+        Multi-stage build to a distroless static image; binaries built with
+        CGO_ENABLED=0. Flag added shells, package managers or a root user
+        in the runtime stage.
+    - path: ".github/workflows/**"
+      instructions: >-
+        CI must run gofmt, go vet, build and the full test suite against a
+        real Postgres service container. Flag steps that skip the database
+        tests or mask failures (continue-on-error, `|| true`).
+    - path: ".github/workflows/**"
+      instructions: >-
+        Least privilege: explicit `permissions:` per workflow or job, with
+        packages: write only on the job that pushes images, and only on
+        main.
+    - path: "docker-compose.yaml"
+      instructions: >-
+        The plaintext Postgres password is a deliberate dev-only credential
+        for a throwaway local database. Do not flag it.
+
+    # ── Docs and files generally ────────────────────────────────────────
+    - path: "**/*.md"
+      instructions: >-
+        Terse and practical. Document why and gotchas, not what the code
+        already says. Shell examples should use standard tools (jq, awk,
+        curl), not Python snippets.
+    - path: "**/*.yml"
+      instructions: >-
+        Use the .yaml extension unless a tool specifically requires .yml.
+    - path: "go.mod"
+      instructions: >-
+        Each new dependency needs a reason in the PR description. Prefer
+        the standard library, then mature, widely-used modules. Flag
+        dependencies added for something the standard library does.
+
+  pre_merge_checks:
+    # Exported-identifier doc coverage pushes towards comments that restate
+    # the code, which the Go path instructions above ask to avoid.
+    docstrings:
+      mode: "off"
+    title:
+      mode: warning
+      requirements: >-
+        Imperative mood, sentence case, no trailing full stop, no
+        conventional-commit prefix.
+    description:
+      mode: warning
+    issue_assessment:
+      mode: "off"
+    custom_checks:
+      - name: Bug fixes have a regression test
+        mode: warning
+        instructions: >-
+          If the PR fixes a bug (the title or description says fix, bug,
+          broken, race, deadlock, or similar), it must add or change a
+          test that would have failed before the fix. Pass if no bug is
+          being fixed, or such a test is present. Fail otherwise.
+      - name: Planner package stays pure
+        mode: error
+        instructions: >-
+          Fail if any non-test file under internal/planner imports
+          net/http, database/sql, github.com/jackc/pgx (any version),
+          os, io/fs or internal/db, calls time.Now, or reads environment
+          variables. Pass otherwise. Importing time for durations is fine.
+      - name: No mocks for Postgres
+        mode: warning
+        instructions: >-
+          Fail if the PR adds a mock, fake or stub implementation of the
+          database layer (internal/db) or a database driver for tests.
+          Pass otherwise. httptest servers standing in for Nominatim or
+          OSRM are allowed.
+      - name: New dependencies are justified
+        mode: warning
+        instructions: >-
+          If go.mod gains a new require entry, the PR description must
+          name the dependency and say why the standard library or an
+          existing dependency won't do. Pass if go.mod gains no
+          requirements.
+      - name: Schema changes are additive
+        mode: error
+        instructions: >-
+          Fail if the schema in internal/db drops or renames a table or
+          column, changes a column type, or adds a NOT NULL column without
+          a default. Pass otherwise.
+      - name: No committed secrets
+        mode: error
+        instructions: >-
+          Fail if the PR adds a file named credentials.env, a Kubernetes
+          Secret with literal data or stringData, or a real-looking
+          password, token or DSN with credentials outside
+          docker-compose.yaml and *.example files. Pass otherwise.
+      - name: Manifests leave the cluster alone
+        mode: error
+        instructions: >-
+          Fail if deploy/ adds any cluster-scoped Kubernetes resource
+          other than a Namespace (e.g. ClusterRole, ClusterIssuer,
+          IngressClass, CRD, PersistentVolume), or a HelmChart. Pass
+          otherwise.
+      - name: YAML uses the .yaml extension
+        mode: warning
+        instructions: >-
+          Fail if the PR adds a file ending in .yml. Pass otherwise.
+
+  finishing_touches:
+    # Generated doc comments describe what, not why.
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: true
+    simplify:
+      enabled: true
+    autofix:
+      enabled: true
+    fix_ci:
+      enabled: true
+    resolve_merge_conflict:
+      enabled: true
+
+  tools:
+    golangci-lint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    trufflehog:
+      enabled: true
+    osvScanner:
+      enabled: true
+    hadolint:
+      enabled: true
+    checkov:
+      enabled: true
+    trivy:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    yamllint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    markdownlint:
+      enabled: true
+    github-checks:
+      enabled: true
+    languagetool:
+      enabled: true
+      level: default
+    # The schema lives as Go strings, not .sql files; nothing for these to
+    # read, and Postgres-specific DDL would confuse a generic SQL linter.
+    sqlfluff:
+      enabled: false
+
+chat:
+  art: false
+  auto_reply: true
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+  learnings:
+    scope: local
+  issues:
+    scope: local
+  pull_requests:
+    scope: local
