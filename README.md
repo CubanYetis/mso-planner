@@ -52,7 +52,7 @@ haven't been written yet.
 whose data lives in a named volume, so it survives `down`, `up` and reboots:
 
 ```bash
-echo 'MSO_CONTACT=you@example.com' > .env   # gitignored; see the table below
+echo 'MSO_CONTACT=you@example.com' >> .env   # gitignored; see the table below
 scripts/dev up        # Postgres on localhost:5432, databases mso and mso_test
 scripts/dev scrape    # once, to load data: 2-4 hours
 scripts/dev web       # http://localhost:8080, restarts on .go/.html changes
