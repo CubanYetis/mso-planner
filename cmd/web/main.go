@@ -61,6 +61,11 @@ type searchFilters struct {
 	Start    string
 	End      string
 	Limit    int
+
+	// StartPick and EndPick hold a place the traveller chose from the
+	// alternatives offered, as formatPick writes it; see parsePick.
+	StartPick string
+	EndPick   string
 }
 
 type routeData struct {
@@ -97,6 +102,9 @@ type pageData struct {
 	Services      []planner.RouteService
 	Error         string
 	Route         routeData
+	From, To      endpoint
+	FromAlts      []altLink // other places "From" could have meant
+	ToAlts        []altLink
 	MapPoints     []mapPoint
 	RouteError    string
 }
@@ -209,11 +217,33 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 
 		var route routeData
 		var routeError string
-		var err error
+		var from, to endpoint
+		var fromAlts, toAlts []altLink
 		if filters.Start != "" && filters.End != "" {
-			route, err = planRoute(ctx, gc, rt, filters.Start, filters.End)
-			if err != nil {
-				routeError = fmt.Sprintf("route error: %v", err)
+			var fromErr, toErr error
+			from, fromErr = resolveEnd(ctx, gc, filters.Start, filters.StartPick)
+			to, toErr = resolveEnd(ctx, gc, filters.End, filters.EndPick)
+			switch {
+			case fromErr != nil || toErr != nil:
+				var msgs []string
+				if fromErr != nil {
+					msgs = append(msgs, "From: "+fromErr.Error())
+				}
+				if toErr != nil {
+					msgs = append(msgs, "To: "+toErr.Error())
+				}
+				routeError = strings.Join(msgs, ". ")
+			default:
+				var err error
+				route, err = planRoute(ctx, rt, from.Place, to.Place)
+				if err != nil {
+					routeError = fmt.Sprintf("route error: %v", err)
+					break
+				}
+				// Show what was matched, and keep it on the next search.
+				filters.Start, filters.StartPick = from.Place.Label, formatPick(from.Place)
+				filters.End, filters.EndPick = to.Place.Label, formatPick(to.Place)
+				fromAlts, toAlts = altLinks(r.URL.Query(), filters, from, to)
 			}
 		}
 
@@ -254,6 +284,10 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			StopNumbers:   stopNumbers,
 			Services:      services,
 			Route:         route,
+			From:          from,
+			To:            to,
+			FromAlts:      fromAlts,
+			ToAlts:        toAlts,
 			MapPoints:     points,
 			RouteError:    routeError,
 		})
@@ -271,11 +305,13 @@ func parseFilters(r *http.Request) searchFilters {
 	}
 
 	return searchFilters{
-		Road:     strings.ToUpper(strings.TrimSpace(query.Get("road"))),
-		Operator: strings.TrimSpace(query.Get("operator")),
-		Start:    strings.TrimSpace(query.Get("start")),
-		End:      strings.TrimSpace(query.Get("end")),
-		Limit:    limit,
+		Road:      strings.ToUpper(strings.TrimSpace(query.Get("road"))),
+		Operator:  strings.TrimSpace(query.Get("operator")),
+		Start:     strings.TrimSpace(query.Get("start")),
+		StartPick: query.Get("start_pick"),
+		EndPick:   query.Get("end_pick"),
+		End:       strings.TrimSpace(query.Get("end")),
+		Limit:     limit,
 	}
 }
 
@@ -410,29 +446,101 @@ func parseWant(v string) planner.Want {
 	}
 }
 
-// planRoute geocodes the endpoints and requests a driving route between them.
-func planRoute(ctx context.Context, gc *geo.Geocoder, rt *geo.Router, start, end string) (routeData, error) {
-	startLat, startLon, err := gc.Geocode(ctx, start)
-	if err != nil {
-		return routeData{}, fmt.Errorf("could not geocode start location: %w", err)
-	}
-	endLat, endLon, err := gc.Geocode(ctx, end)
-	if err != nil {
-		return routeData{}, fmt.Errorf("could not geocode destination: %w", err)
-	}
+// endpoint is one end of the journey: what the traveller typed, the place
+// it was taken to mean, and the other places it might have meant.
+type endpoint struct {
+	Typed        string
+	Place        geo.Place
+	Alternatives []geo.Place // best first; none when the place was picked
+}
 
-	r, err := rt.Route(ctx, geo.Point{Lat: startLat, Lon: startLon}, geo.Point{Lat: endLat, Lon: endLon})
+// resolveEnd finds the place for one end of the journey. A pick (see
+// parsePick) that still matches the typed text is used as is; otherwise
+// the text is searched for, and the best match used.
+func resolveEnd(ctx context.Context, gc *geo.Geocoder, typed, pick string) (endpoint, error) {
+	if p, ok := parsePick(pick, typed); ok {
+		return endpoint{Typed: typed, Place: p}, nil
+	}
+	places, err := gc.Search(ctx, typed)
+	if errors.Is(err, geo.ErrNoResults) {
+		return endpoint{}, fmt.Errorf("couldn't find %q. Try just the place's name (\"Donington Park\" rather than \"Donington race circuit\"), a town, or a postcode", typed)
+	}
+	if err != nil {
+		return endpoint{}, fmt.Errorf("couldn't look up %q: %w", typed, err)
+	}
+	return endpoint{Typed: typed, Place: places[0], Alternatives: places[1:]}, nil
+}
+
+// formatPick writes a chosen place into a query parameter: "lat,lon,label".
+func formatPick(p geo.Place) string {
+	return fmt.Sprintf("%.6f,%.6f,%s", p.Lat, p.Lon, p.Label)
+}
+
+// parsePick reads a formatPick value back. It only counts while typed is
+// still the place's label: once the traveller edits the box, they mean
+// something new and it's searched for afresh. That keeps a choice across
+// searches without any JavaScript to clear it.
+func parsePick(v, typed string) (geo.Place, bool) {
+	parts := strings.SplitN(v, ",", 3)
+	if len(parts) != 3 || parts[2] != typed {
+		return geo.Place{}, false
+	}
+	lat, err1 := strconv.ParseFloat(parts[0], 64)
+	lon, err2 := strconv.ParseFloat(parts[1], 64)
+	if err1 != nil || err2 != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return geo.Place{}, false
+	}
+	return geo.Place{Label: parts[2], Lat: lat, Lon: lon}, true
+}
+
+// altLink is a "did you mean" link: the same search, with one end swapped
+// for another candidate.
+type altLink struct {
+	Label string
+	URL   string
+}
+
+// altLinks builds the links for each end's alternatives. Each link keeps
+// every other parameter of the search, and pins both ends (the unchanged
+// one to what it already resolved to), so following it re-plans without
+// searching again.
+func altLinks(query url.Values, filters searchFilters, from, to endpoint) (fromAlts, toAlts []altLink) {
+	link := func(end string, p geo.Place) altLink {
+		q := url.Values{}
+		for k, v := range query {
+			q[k] = v
+		}
+		q.Set("start", filters.Start)
+		q.Set("start_pick", filters.StartPick)
+		q.Set("end", filters.End)
+		q.Set("end_pick", filters.EndPick)
+		q.Set(end, p.Label)
+		q.Set(end+"_pick", formatPick(p))
+		return altLink{Label: p.Label, URL: "/?" + q.Encode()}
+	}
+	for _, p := range from.Alternatives {
+		fromAlts = append(fromAlts, link("start", p))
+	}
+	for _, p := range to.Alternatives {
+		toAlts = append(toAlts, link("end", p))
+	}
+	return fromAlts, toAlts
+}
+
+// planRoute requests a driving route between two places.
+func planRoute(ctx context.Context, rt *geo.Router, from, to geo.Place) (routeData, error) {
+	r, err := rt.Route(ctx, geo.Point{Lat: from.Lat, Lon: from.Lon}, geo.Point{Lat: to.Lat, Lon: to.Lon})
 	if err != nil {
 		return routeData{}, err
 	}
 
 	return routeData{
-		Start:       start,
-		End:         end,
-		StartLat:    startLat,
-		StartLon:    startLon,
-		EndLat:      endLat,
-		EndLon:      endLon,
+		Start:       from.Label,
+		End:         to.Label,
+		StartLat:    from.Lat,
+		StartLon:    from.Lon,
+		EndLat:      to.Lat,
+		EndLon:      to.Lon,
 		Geometry:    r.Geometry,
 		Roads:       planner.ExtractRoadNames(r.Steps),
 		Distance:    r.Distance,

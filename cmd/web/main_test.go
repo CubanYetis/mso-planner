@@ -367,3 +367,98 @@ func TestMapScriptEscapesNames(t *testing.T) {
 		}
 	}
 }
+
+func TestPickRoundTrip(t *testing.T) {
+	p := geo.Place{Label: "Donington Park, Castle Donington, Leicestershire", Lat: 52.8306, Lon: -1.3756}
+	v := formatPick(p)
+	got, ok := parsePick(v, p.Label)
+	if !ok || got != p {
+		t.Fatalf("parsePick(%q) = %+v, %v; want %+v, true", v, got, ok, p)
+	}
+	if _, ok := parsePick(v, "Donington"); ok {
+		t.Error("pick used after the box was edited")
+	}
+}
+
+func TestParsePickRejectsJunk(t *testing.T) {
+	for _, v := range []string{"", "52,-1", "x,-1,Here", "52,y,Here", "91,-1,Here", "52,181,Here"} {
+		if _, ok := parsePick(v, "Here"); ok {
+			t.Errorf("parsePick(%q) accepted", v)
+		}
+	}
+}
+
+func TestAltLinks(t *testing.T) {
+	query := url.Values{"start": {"donnington park"}, "end": {"leeds"}, "every": {"90"}, "dog": {"require"}}
+	from := endpoint{
+		Place:        geo.Place{Label: "Donnington Park, Chichester, West Sussex", Lat: 50.82, Lon: -0.8},
+		Alternatives: []geo.Place{{Label: "Donnington Park, Donnington, West Berkshire", Lat: 51.41, Lon: -1.33}},
+	}
+	to := endpoint{Place: geo.Place{Label: "Leeds, West Yorkshire", Lat: 53.8, Lon: -1.55}}
+	filters := searchFilters{
+		Start: from.Place.Label, StartPick: formatPick(from.Place),
+		End: to.Place.Label, EndPick: formatPick(to.Place),
+	}
+	fromAlts, toAlts := altLinks(query, filters, from, to)
+	if len(fromAlts) != 1 || toAlts != nil {
+		t.Fatalf("got %d from and %d to links, want 1 and 0", len(fromAlts), len(toAlts))
+	}
+
+	u, err := url.Parse(fromAlts[0].URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	// Following the link must plan with the alternative and the same
+	// destination, without searching either again, and keep other options.
+	if p, ok := parsePick(q.Get("start_pick"), q.Get("start")); !ok || p != from.Alternatives[0] {
+		t.Errorf("start: got %q / %q, want the alternative pinned", q.Get("start"), q.Get("start_pick"))
+	}
+	if p, ok := parsePick(q.Get("end_pick"), q.Get("end")); !ok || p != to.Place {
+		t.Errorf("end: got %q / %q, want the resolved destination pinned", q.Get("end"), q.Get("end_pick"))
+	}
+	if q.Get("every") != "90" || q.Get("dog") != "require" {
+		t.Errorf("other options lost: %v", q)
+	}
+	if got := parsePreferences(q); got.StopEvery != 90*time.Minute || got.DogWalk != planner.Require {
+		t.Errorf("preferences from link = %+v", got)
+	}
+}
+
+// TestTemplateShowsPlacesAndAlternatives checks the matched places and the
+// alternatives are shown, and that the form carries the picks forward.
+func TestTemplateShowsPlacesAndAlternatives(t *testing.T) {
+	data := pageData{
+		Filters: searchFilters{Start: "Here, Shire", StartPick: "52.000000,-1.000000,Here, Shire"},
+		Route: routeData{
+			Start: "Here, Shire", End: "There, Shire",
+			Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}},
+		},
+		ToAlts: []altLink{{Label: "There, Elsewhere", URL: "/?end=There%2C+Elsewhere"}, {Label: "Thereabouts", URL: "/?end=Thereabouts"}},
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	alts := page
+	if i := strings.Index(page, "Not this?"); i >= 0 {
+		alts = page[i:min(i+300, len(page))]
+	}
+	for _, want := range []string{
+		"From <strong>Here, Shire</strong>",
+		"To <strong>There, Shire</strong>",
+		`<a href="/?end=There%2C&#43;Elsewhere">There, Elsewhere</a> · <a href="/?end=Thereabouts">Thereabouts</a>`,
+		`<input type="hidden" name="start_pick" value="52.000000,-1.000000,Here, Shire">`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %s\nalternatives rendered as: %s", want, alts)
+		}
+	}
+	if strings.Contains(page, `name="end_pick"`) {
+		t.Error("end_pick written with no pick")
+	}
+	if strings.Count(page, "Not this?") != 1 {
+		t.Errorf("want exactly one 'Not this?' (only To has alternatives)")
+	}
+}

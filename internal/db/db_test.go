@@ -2,9 +2,11 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -232,6 +234,43 @@ func TestListServicesHalfNullCoordinates(t *testing.T) {
 // TestMigrateCreatesGeocodeCache is a regression test for the backfill
 // command, which geocodes through the cache and so needs Migrate to have run
 // even against a database that predates the table.
+func TestPlaceSearchCache(t *testing.T) {
+	p := testPool(t)
+	ctx := testContext(t)
+	key := fmt.Sprintf("test place query %d", time.Now().UnixNano())
+
+	if _, ok, err := p.GetPlaceSearch(ctx, key); err != nil || ok {
+		t.Fatalf("miss: ok=%v err=%v, want ok=false err=nil", ok, err)
+	}
+
+	want := `[{"label": "Somewhere, Shire", "lat": 52.5, "lon": -1.25}]`
+	if err := p.PutPlaceSearch(ctx, key, []byte(want)); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := p.GetPlaceSearch(ctx, key)
+	if err != nil || !ok {
+		t.Fatalf("hit: ok=%v err=%v, want ok=true err=nil", ok, err)
+	}
+	// JSONB reorders keys and respaces, so compare meaning, not text.
+	var gotV, wantV any
+	if err := json.Unmarshal(got, &gotV); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &wantV); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotV, wantV) {
+		t.Fatalf("hit: got %s, want %s", got, want)
+	}
+
+	if err := p.PutPlaceSearch(ctx, key, []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := p.GetPlaceSearch(ctx, key); string(got) != `[]` {
+		t.Errorf("overwrite: got %s, want []", got)
+	}
+}
+
 func TestMigrateCreatesGeocodeCache(t *testing.T) {
 	ctx := testContext(t)
 	// Own schema: dropping the table in the shared one would race other tests.

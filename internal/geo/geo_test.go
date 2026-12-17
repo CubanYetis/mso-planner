@@ -80,7 +80,7 @@ func TestGeocodeSuccess(t *testing.T) {
 		t.Errorf("got (%v, %v), want (52.5, -1.25)", lat, lon)
 	}
 	q := got.URL.Query()
-	if q.Get("q") != "LE3 3GB" || q.Get("format") != "json" || q.Get("limit") != "1" || q.Get("countrycodes") != "gb,ie" {
+	if q.Get("q") != "LE3 3GB" || q.Get("format") != "jsonv2" || q.Get("limit") != "1" || q.Get("countrycodes") != "gb,ie" {
 		t.Errorf("unexpected query: %v", q)
 	}
 	if !strings.Contains(got.Header.Get("User-Agent"), "test@example.com") {
@@ -314,5 +314,152 @@ func TestRouterErrors(t *testing.T) {
 				t.Error("want an error")
 			}
 		})
+	}
+}
+
+// donningtonResults is shaped like Nominatim's real jsonv2 answer for
+// "donnington park" (trimmed): one place repeated as several roads, which
+// should collapse to one candidate.
+const donningtonResults = `[
+ {"lat":"50.82","lon":"-0.80","name":"Donnington Park","display_name":"Donnington Park, Donnington, Chichester, West Sussex, England",
+  "address":{"park":"Donnington Park","village":"Donnington","city":"Chichester","county":"West Sussex"}},
+ {"lat":"51.41","lon":"-1.33","name":"Donnington Park","display_name":"Donnington Park, Shaw cum Donnington, West Berkshire, England",
+  "address":{"road":"Donnington Park","village":"Donnington","county":"West Berkshire"}},
+ {"lat":"50.82","lon":"-0.81","name":"Donnington Park","display_name":"Donnington Park, Apuldram, Chichester, West Sussex, England",
+  "address":{"road":"Donnington Park","village":"Apuldram","city":"Chichester","county":"West Sussex"}},
+ {"lat":"53.80","lon":"-1.55","name":"","display_name":"12 Some Street, Leeds, West Yorkshire, England",
+  "address":{"house_number":"12","road":"Some Street","city":"Leeds","state_district":"West Yorkshire"}}
+]`
+
+func TestSearch(t *testing.T) {
+	var got *http.Request
+	srv, _ := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		fmt.Fprint(w, donningtonResults)
+	})
+	g := NewGeocoder(testConfig(srv.URL), nil)
+
+	places, err := g.Search(context.Background(), "donnington park")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Place{
+		{Label: "Donnington Park, Chichester, West Sussex", Lat: 50.82, Lon: -0.80},
+		{Label: "Donnington Park, Donnington, West Berkshire", Lat: 51.41, Lon: -1.33},
+		// The second Chichester entry is the same label, so it's dropped.
+		{Label: "12 Some Street, Leeds, West Yorkshire", Lat: 53.80, Lon: -1.55}, // no name: first part of display_name
+	}
+	if !reflect.DeepEqual(places, want) {
+		t.Errorf("got  %+v\nwant %+v", places, want)
+	}
+	q := got.URL.Query()
+	if q.Get("format") != "jsonv2" || q.Get("addressdetails") != "1" || q.Get("limit") != "10" {
+		t.Errorf("unexpected query: %v", q)
+	}
+}
+
+func TestSearchKeepsAtMostFive(t *testing.T) {
+	var results []string
+	for i := 0; i < 10; i++ {
+		results = append(results, fmt.Sprintf(`{"lat":"52","lon":"-1","name":"Place %d","address":{}}`, i))
+	}
+	srv, _ := stub(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "["+strings.Join(results, ",")+"]")
+	})
+	places, err := NewGeocoder(testConfig(srv.URL), nil).Search(context.Background(), "place")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(places) != 5 || places[0].Label != "Place 0" || places[4].Label != "Place 4" {
+		t.Errorf("got %+v, want Place 0..4", places)
+	}
+}
+
+func TestPlaceLabel(t *testing.T) {
+	tests := []struct {
+		name string
+		r    nominatimResult
+		want string
+	}{
+		{"town beats city", nominatimResult{Name: "Donington Park", Address: map[string]string{"town": "Castle Donington", "city": "Derby", "county": "Leicestershire"}}, "Donington Park, Castle Donington, Leicestershire"},
+		{"city that is the name is skipped", nominatimResult{Name: "Leeds", Address: map[string]string{"city": "Leeds", "state_district": "West Yorkshire"}}, "Leeds, West Yorkshire"},
+		{"postcode", nominatimResult{Name: "LE11 3TU", Address: map[string]string{"city": "Charnwood", "county": "Leicestershire"}}, "LE11 3TU, Charnwood, Leicestershire"},
+		{"county is not repeated", nominatimResult{Name: "Rutland Water", Address: map[string]string{"village": "Rutland", "county": "Rutland"}}, "Rutland Water, Rutland"},
+		{"nothing but a name", nominatimResult{Name: "Somewhere"}, "Somewhere"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := placeLabel(tt.r); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSearchErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		wantErr error // nil means any error
+	}{
+		{"no results", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `[]`) }, ErrNoResults},
+		{"bad longitude", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `[{"lat":"1","lon":"x"}]`) }, nil},
+		{"server error", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := stub(t, tt.handler)
+			_, err := NewGeocoder(testConfig(srv.URL), nil).Search(context.Background(), "somewhere")
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestSearchUsesCache checks repeat searches, including ones that found
+// nothing, are answered from Postgres.
+func TestSearchUsesCache(t *testing.T) {
+	dsn := os.Getenv("MSO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("MSO_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := pool.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	found := fmt.Sprintf("Search Cache Test %d", time.Now().UnixNano())
+	missing := found + " nowhere"
+	srv, n := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("q") == missing {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		fmt.Fprint(w, donningtonResults)
+	})
+	g := NewGeocoder(testConfig(srv.URL), pool)
+
+	for _, q := range []string{found, "  " + strings.ToUpper(found) + " "} {
+		places, err := g.Search(ctx, q)
+		if err != nil || len(places) != 3 {
+			t.Fatalf("Search(%q) = %d places, %v; want 3", q, len(places), err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := g.Search(ctx, missing); !errors.Is(err, ErrNoResults) {
+			t.Fatalf("Search(missing) err = %v, want ErrNoResults", err)
+		}
+	}
+	if n.Load() != 2 {
+		t.Errorf("%d upstream requests, want 2 (one per distinct query; repeats from cache)", n.Load())
 	}
 }

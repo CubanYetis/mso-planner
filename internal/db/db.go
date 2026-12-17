@@ -172,6 +172,15 @@ CREATE TABLE IF NOT EXISTS geocode_cache (
     longitude   DOUBLE PRECISION NOT NULL,
     fetched_at  TIMESTAMPTZ      NOT NULL DEFAULT NOW()
 );`,
+	`-- Place searches from the web UI: every candidate Nominatim offered for a
+-- query, as JSON, so the user can be shown the alternatives. Separate from
+-- geocode_cache, which holds one answer per query for the scraper. query is
+-- normalised the same way.
+CREATE TABLE IF NOT EXISTS place_search_cache (
+    query       TEXT        PRIMARY KEY,
+    places      JSONB       NOT NULL,
+    fetched_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_road     ON service_areas(road);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_operator ON service_areas(operator);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_rating   ON service_areas(mso_rating);`,
@@ -322,6 +331,34 @@ func (p *Pool) GetGeocode(ctx context.Context, query string) (lat, lon float64, 
 }
 
 // PutGeocode stores a geocoding result, replacing any existing entry.
+// GetPlaceSearch returns the cached places (as the JSON PutPlaceSearch was
+// given) for a normalised query. ok is false on a miss.
+func (p *Pool) GetPlaceSearch(ctx context.Context, query string) (places []byte, ok bool, err error) {
+	err = p.pool.QueryRow(ctx,
+		`SELECT places FROM place_search_cache WHERE query = $1`, query,
+	).Scan(&places)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return places, true, nil
+}
+
+// PutPlaceSearch caches places, a JSON array, for a normalised query. The
+// geo package owns the JSON's shape; this package only stores it.
+func (p *Pool) PutPlaceSearch(ctx context.Context, query string, places []byte) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO place_search_cache (query, places, fetched_at)
+		VALUES ($1, $2, NOW())
+		ON CONFLICT (query) DO UPDATE SET
+			places     = EXCLUDED.places,
+			fetched_at = NOW()
+	`, query, places)
+	return err
+}
+
 func (p *Pool) PutGeocode(ctx context.Context, query string, lat, lon float64) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO geocode_cache (query, latitude, longitude, fetched_at)
