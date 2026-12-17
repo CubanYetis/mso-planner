@@ -76,6 +76,7 @@ Config is via environment variables:
 | `MSO_CONTACT` | yes | Email or URL for the User-Agent sent to MSO, Nominatim and OSRM. Their usage policies require a real contact; kept out of the repo on purpose |
 | `PORT` | no | Web listen port (default 8080) |
 | `NOMINATIM_URL`, `OSRM_URL` | no | Point at a self-hosted or stub server instead of the public ones |
+| `MSO_READ_ONLY` | no | Web only. `true` for a database role that can only read: skips migrations and caches place searches in memory (see Deploy) |
 
 ```bash
 docker compose up -d        # Postgres on localhost:5432
@@ -138,27 +139,52 @@ Inspect the database with `psql "$MSO_DB_DSN"`. `docker compose down -v` wipes i
 
 ## Deploy
 
-Runs on the `farfaraway` k3s cluster from `deploy/k8s` (kustomize): the web
-UI behind Traefik with a cert-manager certificate at
-<https://mso-planner.cubanyetis.net>, and the scraper as a weekly CronJob.
-Images are the `:latest` ones CI pushes to GHCR from main. They must be
-public packages: the cluster has no image pull secret.
+Runs on the `farfaraway` k3s cluster from `deploy/k8s` (kustomize): Postgres,
+the web UI behind Traefik with a cert-manager certificate at
+<https://mso-planner.cubanyetis.net>, and the scraper as a CronJob. Images are
+the `:latest` ones CI pushes to GHCR from main. They must be public packages:
+the cluster has no image pull secret.
+
+First time:
 
 ```bash
 cp deploy/k8s/credentials.env.example deploy/k8s/credentials.env   # fill in
 kubectl apply -k deploy/k8s
+# once db-0 is ready: create the schema and load data (2-4 hours)
+kubectl -n mso-planner create job --from=cronjob/scraper populate
+kubectl -n mso-planner logs -f job/populate
 ```
 
-Postgres is outside the cluster, on donkey. It has to accept connections from
-the pod network (k3s: `10.42.0.0/16`), and the database and user must exist
-already. The apps create their own tables.
+Until that job has started, the page shows a "could not load" error: the
+tables don't exist yet.
+
+**Postgres** runs in the cluster, one replica on a `local-path` volume with no
+backups: everything in it comes back with a re-scrape. `db-init.sh` creates
+two roles the first time it starts:
+
+- `mso` owns the schema. The scraper (and the backfill job) connect as this
+  and run the migrations.
+- `mso_web` can only read. The public-facing web UI connects as this, with
+  `MSO_READ_ONLY=true`, so a bug in it can't be used to change anything: it
+  skips migrations and caches place searches in memory instead of in
+  Postgres. The web pod is only given this role's password.
+
+To start again from an empty database, delete the StatefulSet and its volume
+(`data-db-0`), then apply again; `db.yaml` has the commands.
+
+**The scraper CronJob is suspended**, pending MSO's blessing for a weekly
+run. Set `suspend: false` in `cronjob.yaml` and re-apply to schedule it.
+
+The site is public, and each route search sends requests from the cluster's
+IP to the public Nominatim and OSRM servers. Heavy use could get that IP
+rate-limited by them.
 
 Day to day:
 
 ```bash
 # pick up a new web image (the CronJob pulls a fresh one each run)
 kubectl -n mso-planner rollout restart deployment/web
-# scrape now rather than waiting for Monday
+# scrape now (the CronJob is suspended, so this is the only way for now)
 kubectl -n mso-planner create job scrape-manual-$(date +%s) --from=cronjob/scraper
 # one-off geocode backfill (see cmd/geocode-backfill)
 kubectl -n mso-planner apply -f deploy/k8s/backfill-job.yaml
@@ -193,6 +219,7 @@ come from a Kubernetes Secret and are never committed.
 - [x] Stop geocoding in the web request path (scrape-time + `geocode-backfill` instead)
 - [ ] Use a self-hosted OSRM/Nominatim instead of the public services
 - [x] Write k8s manifests: web Deployment and scraper CronJob (external Postgres)
+- [x] In-cluster Postgres, read-only web role, scraper CronJob suspended
 - [ ] Add user preference model and scoring
 
 ---

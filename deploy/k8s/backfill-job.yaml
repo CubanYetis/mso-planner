@@ -5,8 +5,8 @@
 #   kubectl -n mso-planner apply -f deploy/k8s/backfill-job.yaml
 #   kubectl -n mso-planner logs -f job/geocode-backfill
 #
-# It's a manifest rather than `kubectl run` because getting envFrom into
-# kubectl run needs an --overrides JSON blob. Finished Jobs are deleted after
+# It's a manifest rather than `kubectl run` because getting secret-backed
+# env into kubectl run needs an --overrides JSON blob. Finished Jobs are deleted after
 # a day, so re-applying later just works.
 apiVersion: batch/v1
 kind: Job
@@ -27,9 +27,21 @@ spec:
           image: ghcr.io/cubanyetis/mso-planner-scraper:latest
           imagePullPolicy: Always
           command: ["/geocode-backfill"]
-          envFrom:
-            - secretRef:
-                name: mso-planner-secret
+          # Connects as mso, which owns the schema: the scraper runs the
+          # migrations. Only the keys it needs, as for the web.
+          env:
+            - name: MSO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: MSO_DB_PASSWORD
+            - name: MSO_DB_DSN
+              value: postgres://mso:$(MSO_DB_PASSWORD)@db:5432/mso?sslmode=disable
+            - name: MSO_CONTACT
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: MSO_CONTACT
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
