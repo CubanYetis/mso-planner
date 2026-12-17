@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Local development helper: a persistent Postgres in a container, and the Go
+# commands run against it. Run with no arguments for usage.
+#
+# Data lives in a named volume, so `down` and `up` (and reboots) keep it;
+# only `destroy` removes it. Works with podman or docker, whichever is found
+# first.
+#
+# MSO_CONTACT (needed by web and scrape) is read from the environment or from
+# a gitignored .env at the repo root, e.g. a single line:
+#   MSO_CONTACT=you@example.com
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+container=mso-dev-pg
+volume=mso-dev-pgdata
+port=5432
+dev_dsn="postgres://mso:msopassword@localhost:${port}/mso?sslmode=disable"
+test_dsn="postgres://mso:msopassword@localhost:${port}/mso_test?sslmode=disable"
+
+runtime=$(command -v podman || command -v docker || true)
+if [ -z "$runtime" ]; then
+	echo "need podman or docker" >&2
+	exit 1
+fi
+
+if [ -f .env ]; then
+	set -a
+	# shellcheck disable=SC1091
+	. ./.env
+	set +a
+fi
+
+usage() {
+	cat <<EOF
+usage: scripts/dev <command>
+
+  up        start Postgres (creating it the first time), databases mso and mso_test
+  down      stop Postgres; data is kept
+  status    is it running, and how many services are loaded
+  web       run the web UI on :8080, rebuilding and restarting on any .go or
+            .html change under cmd/ or internal/ (Ctrl-C to stop)
+  scrape    run the full scraper into the dev database (2-4 hours)
+  backfill  geocode services that have no coordinates
+  test      run the whole test suite, including database tests
+  psql      open psql on the dev database
+  env       print exports for your shell: eval "\$(scripts/dev env)"
+  destroy   remove the container and its data volume
+EOF
+}
+
+need_contact() {
+	if [ -z "${MSO_CONTACT:-}" ]; then
+		echo "MSO_CONTACT is not set: put MSO_CONTACT=you@example.com in .env" >&2
+		exit 1
+	fi
+}
+
+up() {
+	if ! "$runtime" container inspect "$container" >/dev/null 2>&1; then
+		echo "creating $container (data in volume $volume)"
+		"$runtime" run -d --name "$container" \
+			-e POSTGRES_DB=mso -e POSTGRES_USER=mso -e POSTGRES_PASSWORD=msopassword \
+			-p "127.0.0.1:${port}:5432" \
+			-v "${volume}:/var/lib/postgresql/data" \
+			docker.io/library/postgres:16-alpine >/dev/null
+	else
+		"$runtime" start "$container" >/dev/null
+	fi
+
+	# A fresh volume takes a few seconds to initialise; pg_isready can say
+	# yes during initdb's temporary server, so check a real query works.
+	for _ in $(seq 1 30); do
+		if "$runtime" exec "$container" psql -U mso -d mso -Atc 'SELECT 1' >/dev/null 2>&1; then
+			break
+		fi
+		sleep 1
+	done
+	"$runtime" exec "$container" psql -U mso -d mso -Atc 'SELECT 1' >/dev/null
+
+	if [ -z "$("$runtime" exec "$container" psql -U mso -d mso -Atc "SELECT 1 FROM pg_database WHERE datname = 'mso_test'")" ]; then
+		"$runtime" exec "$container" createdb -U mso mso_test
+	fi
+}
+
+status() {
+	if [ "$("$runtime" container inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != "true" ]; then
+		echo "$container is not running"
+		return
+	fi
+	echo "$container is running on localhost:$port"
+	# service_areas only exists once web or scraper has migrated.
+	"$runtime" exec "$container" psql -U mso -d mso -Atc \
+		"SELECT count(*) || ' services, ' || count(*) FILTER (WHERE latitude <> 0) || ' with coordinates' FROM service_areas" 2>/dev/null ||
+		echo "no services table yet: run web or scrape once"
+}
+
+# web rebuilds and restarts the server whenever a source or template file
+# changes. Templates are embedded in the binary, so they need a rebuild too.
+# Polls once a second rather than using inotify, so it needs nothing extra.
+web() {
+	need_contact
+	up
+	export MSO_DB_DSN="$dev_dsn"
+	local dir bin stamp pid=""
+	dir=$(mktemp -d)
+	bin="$dir/web"
+	stamp="$dir/stamp"
+	trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$dir"; exit 0' INT TERM
+	while true; do
+		touch "$stamp"
+		pid=""
+		if go build -o "$bin" ./cmd/web; then
+			"$bin" &
+			pid=$!
+		else
+			echo "build failed; waiting for a change" >&2
+		fi
+		until [ -n "$(find cmd internal -newer "$stamp" \( -name '*.go' -o -name '*.html' \) -print -quit)" ]; do
+			sleep 1
+		done
+		echo "change detected, restarting"
+		if [ -n "$pid" ]; then
+			kill "$pid" 2>/dev/null || true
+			wait "$pid" 2>/dev/null || true
+		fi
+	done
+}
+
+case "${1:-}" in
+up)
+	up
+	status
+	;;
+down)
+	"$runtime" stop "$container" >/dev/null
+	echo "stopped; data kept in volume $volume"
+	;;
+status) status ;;
+web) web ;;
+scrape)
+	need_contact
+	up
+	MSO_DB_DSN="$dev_dsn" go run ./cmd/scraper
+	;;
+backfill)
+	need_contact
+	up
+	MSO_DB_DSN="$dev_dsn" go run ./cmd/geocode-backfill
+	;;
+test)
+	up
+	MSO_TEST_DSN="$test_dsn" go test ./...
+	;;
+psql)
+	up
+	"$runtime" exec -it "$container" psql -U mso -d mso
+	;;
+env)
+	echo "export MSO_DB_DSN='$dev_dsn'"
+	echo "export MSO_TEST_DSN='$test_dsn'"
+	;;
+destroy)
+	read -r -p "Delete $container and all its data (volume $volume)? Type yes: " answer
+	if [ "$answer" = yes ]; then
+		"$runtime" rm -f "$container" >/dev/null 2>&1 || true
+		"$runtime" volume rm "$volume" >/dev/null
+		echo "deleted"
+	fi
+	;;
+*)
+	usage
+	[ -z "${1:-}" ] || exit 1
+	;;
+esac
