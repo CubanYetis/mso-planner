@@ -1,6 +1,8 @@
 package planner
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,28 +118,48 @@ func TestSchedule(t *testing.T) {
 	}
 }
 
-func TestFinalLeg(t *testing.T) {
-	// On the test route 100 km is 1 h, so a stop at 200 km is reached at 2h.
+func TestLegs(t *testing.T) {
+	// On the test route 100 km is 1 h.
 	stop := func(km float64) Stop {
 		return Stop{At: time.Duration(km / 100 * float64(time.Hour)), Service: at("s", km, 1)}
 	}
-	gap := func(at time.Duration) Stop { return Stop{At: at, Gap: true} }
+	gap := func(target time.Duration) Stop { return Stop{Target: target, At: target, Gap: true} }
+
+	// describe makes failures readable: "1h0m0s 100km 17%".
+	describe := func(legs []Leg) []string {
+		var out []string
+		for _, l := range legs {
+			out = append(out, fmt.Sprintf("%v %.0fkm %.0f%%", l.Time, l.KM(), l.Percent))
+		}
+		return out
+	}
 	tests := []struct {
-		name     string
-		stops    []Stop
-		wantTime time.Duration
-		wantKM   float64
+		name  string
+		stops []Stop
+		want  []string
 	}{
-		{"no stops: the whole drive", nil, 6 * time.Hour, 600},
-		{"from the last stop", []Stop{stop(200), stop(400)}, 2 * time.Hour, 200},
-		{"a trailing gap doesn't count", []Stop{stop(100), gap(3 * time.Hour)}, 5 * time.Hour, 500},
-		{"only gaps: from departure", []Stop{gap(2 * time.Hour), gap(4 * time.Hour)}, 6 * time.Hour, 600},
+		{"no stops: one leg, the whole drive", nil, []string{"6h0m0s 600km 100%"}},
+		{
+			"each stop from the one before",
+			[]Stop{stop(100), stop(300)},
+			[]string{"1h0m0s 100km 17%", "2h0m0s 200km 50%", "3h0m0s 300km 100%"},
+		},
+		{
+			"gaps measure from the last real stop, and don't start a leg",
+			[]Stop{stop(100), gap(3 * time.Hour), stop(420)},
+			[]string{"1h0m0s 100km 17%", "2h0m0s 200km 50%", "3h12m0s 320km 70%", "1h48m0s 180km 100%"},
+		},
+		{
+			"only gaps: everything from departure",
+			[]Stop{gap(2 * time.Hour)},
+			[]string{"2h0m0s 200km 33%", "6h0m0s 600km 100%"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotTime, gotMeters := FinalLeg(tt.stops, testRouteMeters, testRouteTime)
-			if gotTime != tt.wantTime || gotMeters != tt.wantKM*1000 {
-				t.Errorf("got %v, %.0f km; want %v, %.0f km", gotTime, gotMeters/1000, tt.wantTime, tt.wantKM)
+			got := describe(Legs(tt.stops, testRouteMeters, testRouteTime))
+			if strings.Join(got, " | ") != strings.Join(tt.want, " | ") {
+				t.Errorf("got  %v\nwant %v", got, tt.want)
 			}
 		})
 	}

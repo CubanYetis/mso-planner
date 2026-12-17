@@ -160,13 +160,16 @@ func TestSelectServicesSchedule(t *testing.T) {
 // stops, gaps, and the short-trip message, and that table rows are marked.
 func TestTemplateShowsItinerary(t *testing.T) {
 	route := routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}, Duration: 5 * 3600}
-	chosen := planner.RouteService{ServiceArea: models.ServiceArea{Slug: "chosen", Name: "Chosen Services"}, Rank: 4, Reasons: []string{"Dog walk"}}
-	rows, numbers := numberStops([]planner.Stop{
+	// 500 km in 5 h: 100 km/h, so the stop at 175 km is reached at 1h45.
+	route.Distance, route.DistanceKM = 500_000, 500
+	route.End = "Journey's End, Shire"
+	chosen := planner.RouteService{ServiceArea: models.ServiceArea{Slug: "chosen", Name: "Chosen Services"}, AlongMeters: 175_000, Rank: 4, Reasons: []string{"Dog walk"}}
+	itinerary := []planner.Stop{
 		{Target: 2 * time.Hour, At: 105 * time.Minute, Service: chosen},
 		{Target: 225 * time.Minute, At: 225 * time.Minute, Gap: true},
-	})
-	route.End = "Journey's End, Shire"
-	route.DistanceKM = 480
+	}
+	legs := planner.Legs(itinerary, route.Distance, route.Time())
+	rows, numbers := numberStops(itinerary, legs)
 	data := pageData{
 		Route:       route,
 		StopEvery:   2 * time.Hour,
@@ -174,20 +177,20 @@ func TestTemplateShowsItinerary(t *testing.T) {
 		Itinerary:   rows,
 		StopNumbers: numbers,
 		Services:    []planner.RouteService{chosen},
-		FinalLeg:    3*time.Hour + 15*time.Minute,
-		FinalLegKM:  312,
+		Arrival:     legs[len(legs)-1],
 	}
 	var buf bytes.Buffer
 	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`data-stop="1">Stop 1: 1h45</button>`,
+		// Every line is its own leg, plus how far along the route it is.
+		`data-stop="1">Stop 1: 1h45</button>, 175 km · 35%`,
+		"No suitable stop around 2h</strong>, 200 km · 75%",
 		"Chosen Services</a>",
-		"No suitable stop around 3h45",
 		"within 30m either side",
 		`<td>#4 <span class="badge">Stop 1</span></td>`,
-		"<strong>Destination: 3h15</strong>, 312 km<br>Journey&#39;s End, Shire</li>",
+		"<strong>Destination: 3h15</strong>, 325 km · 100%<br>Journey&#39;s End, Shire</li>",
 	} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %s", want)

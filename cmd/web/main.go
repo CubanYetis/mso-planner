@@ -98,8 +98,7 @@ type pageData struct {
 	StopEveryOpts []option
 	StopSlack     time.Duration // how far either side of a target a stop may be
 	Itinerary     []itineraryRow
-	FinalLeg      time.Duration // last stop (or departure) to destination
-	FinalLegKM    float64
+	Arrival       planner.Leg    // the final leg, to the destination
 	StopNumbers   map[string]int // slug -> stop number, to mark table rows
 	Services      []planner.RouteService
 	Error         string
@@ -268,8 +267,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 		}
 
 		services, itinerary := selectServices(listed, route, prefs, filters.Limit)
-		rows, stopNumbers := numberStops(itinerary)
-		finalLeg, finalLegMeters := planner.FinalLeg(itinerary, route.Distance, route.Time())
+		legs := planner.Legs(itinerary, route.Distance, route.Time())
+		rows, stopNumbers := numberStops(itinerary, legs)
 		var points []mapPoint
 		if len(route.Geometry) > 0 {
 			points = mapPoints(services, stopNumbers, itinerary)
@@ -284,8 +283,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
 			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
 			Itinerary:     rows,
-			FinalLeg:      finalLeg,
-			FinalLegKM:    finalLegMeters / 1000,
+			Arrival:       legs[len(legs)-1],
 			StopNumbers:   stopNumbers,
 			Services:      services,
 			Route:         route,
@@ -401,21 +399,23 @@ func stopEveryOptions(current time.Duration) []option {
 	return opts
 }
 
-// itineraryRow is a planned stop with its number for display; gaps aren't
-// stops, so they get no number.
+// itineraryRow is a planned stop with its number and leg, for display;
+// gaps aren't stops, so they get no number.
 type itineraryRow struct {
 	planner.Stop
 	Number int
+	Leg    planner.Leg
 }
 
 // numberStops numbers the chosen stops 1, 2, 3... and maps each chosen
-// service's slug to its number, so the table can mark it.
-func numberStops(itinerary []planner.Stop) ([]itineraryRow, map[string]int) {
+// service's slug to its number, so the table can mark it. legs is
+// planner.Legs for the itinerary; each row gets its own.
+func numberStops(itinerary []planner.Stop, legs []planner.Leg) ([]itineraryRow, map[string]int) {
 	rows := make([]itineraryRow, len(itinerary))
 	numbers := map[string]int{}
 	n := 0
 	for i, st := range itinerary {
-		rows[i] = itineraryRow{Stop: st}
+		rows[i] = itineraryRow{Stop: st, Leg: legs[i]}
 		if !st.Gap {
 			n++
 			rows[i].Number = n

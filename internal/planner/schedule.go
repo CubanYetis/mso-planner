@@ -52,16 +52,47 @@ func Schedule(services []RouteService, routeMeters float64, routeTime, every tim
 	}
 }
 
-// FinalLeg is the drive from the last chosen stop (or from departure, if
-// none) to the destination: how long it takes and how far it is. Gaps don't
-// count: nobody stopped there.
-func FinalLeg(stops []Stop, routeMeters float64, routeTime time.Duration) (time.Duration, float64) {
-	for i := len(stops) - 1; i >= 0; i-- {
-		if !stops[i].Gap {
-			return routeTime - stops[i].At, routeMeters - stops[i].Service.AlongMeters
+// Leg is the drive to one itinerary entry from the last stop actually
+// made (or from departure, if none yet), and how far along the whole route
+// the entry is. Gaps aren't stops, so a leg never starts at one.
+type Leg struct {
+	Time    time.Duration
+	Meters  float64
+	Percent float64 // of the route's distance, where the entry is
+}
+
+// KM is Meters in kilometres, for display.
+func (l Leg) KM() float64 {
+	return l.Meters / 1000
+}
+
+// Legs returns one Leg per entry in stops, then one more for the
+// destination. A gap is placed where its target time falls on the route,
+// at the route's average speed (the same assumption Schedule makes).
+func Legs(stops []Stop, routeMeters float64, routeTime time.Duration) []Leg {
+	legs := make([]Leg, 0, len(stops)+1)
+	var fromTime time.Duration
+	var fromMeters float64
+	leg := func(at time.Duration, along float64) Leg {
+		l := Leg{Time: at - fromTime, Meters: along - fromMeters}
+		if routeMeters > 0 {
+			l.Percent = 100 * along / routeMeters
 		}
+		return l
 	}
-	return routeTime, routeMeters
+	for _, st := range stops {
+		if st.Gap {
+			along := 0.0
+			if routeTime > 0 {
+				along = routeMeters * float64(st.Target) / float64(routeTime)
+			}
+			legs = append(legs, leg(st.Target, along))
+			continue
+		}
+		legs = append(legs, leg(st.At, st.Service.AlongMeters))
+		fromTime, fromMeters = st.At, st.Service.AlongMeters
+	}
+	return append(legs, leg(routeTime, routeMeters))
 }
 
 // ScheduleSlack is how far either side of its target a stop may be.
