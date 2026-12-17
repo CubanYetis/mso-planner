@@ -60,7 +60,7 @@ func TestParsePreferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := parsePreferences(q); got != tt.want {
+			if got := parsePreferences(q); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parsePreferences(%q) = %+v, want %+v", tt.query, got, tt.want)
 			}
 		})
@@ -97,7 +97,7 @@ func TestTemplateKeepsPreferences(t *testing.T) {
 		if regexp.MustCompile(`<input id="detour" name="detour" type="checkbox" checked>`).MatchString(buf.String()) {
 			q.Set("detour", "on")
 		}
-		if got := parsePreferences(q); got != prefs {
+		if got := parsePreferences(q); !reflect.DeepEqual(got, prefs) {
 			t.Errorf("form re-submits as %+v, want %+v (selected: %v)", got, prefs, q)
 		}
 	}
@@ -322,11 +322,15 @@ func TestOptionsSet(t *testing.T) {
 	if got := optionsSet(planner.Preferences{StopEvery: 2 * time.Hour}, defaults); got != nil {
 		t.Errorf("defaults: got %q, want nothing", got)
 	}
-	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true}
+	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, Brands: []string{"Starbucks", "LEON"}}
 	filters := searchFilters{Road: "M1", Operators: []string{"Moto", "Roadchef"}, Limit: 50}
-	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "operator Moto or Roadchef", "limit 50"}
+	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "Starbucks or LEON", "only Moto or Roadchef", "limit 50"}
 	if got := optionsSet(prefs, filters); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+	filters.AvoidOperators = true
+	if got := optionsSet(planner.Preferences{}, filters); !reflect.DeepEqual(got, []string{"road M1", "avoid Moto or Roadchef", "limit 50"}) {
+		t.Errorf("avoiding: got %q", got)
 	}
 }
 
@@ -527,5 +531,86 @@ func TestTemplateKeepsOperators(t *testing.T) {
 	}
 	if strings.Contains(page, `name="road"`) {
 		t.Error("the Road box should be gone")
+	}
+}
+
+func TestParseBrands(t *testing.T) {
+	got := parseBrands([]string{"starbucks", "LEON", "Starbucks", "Not A Brand", " greggs "})
+	if want := []string{"Starbucks", "LEON", "Greggs"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q (canonical names, once each, unknown dropped)", got, want)
+	}
+}
+
+func TestParseFiltersOperatorMode(t *testing.T) {
+	for query, wantAvoid := range map[string]bool{
+		"/":                                  true, // avoiding is the default
+		"/?operator=Roadchef":                true,
+		"/?operator=Moto&operator_mode=only": false,
+		"/?operator_mode=avoid":              true,
+		"/?operator_mode=junk":               true,
+	} {
+		if got := parseFilters(httptest.NewRequest("GET", query, nil)).AvoidOperators; got != wantAvoid {
+			t.Errorf("%s: AvoidOperators = %v, want %v", query, got, wantAvoid)
+		}
+	}
+}
+
+func TestBrandGroups(t *testing.T) {
+	groups := brandGroups([]string{"LEON"})
+	if len(groups) != 2 || groups[0].Name != "Coffee" || groups[1].Name != "Food" {
+		t.Fatalf("groups = %+v, want Coffee then Food", groups)
+	}
+	n, ticked := 0, []string{}
+	for _, g := range groups {
+		for _, o := range g.Options {
+			n++
+			if o.Selected {
+				ticked = append(ticked, o.Value)
+			}
+		}
+	}
+	if n != len(planner.Brands) || !reflect.DeepEqual(ticked, []string{"LEON"}) {
+		t.Errorf("%d options (want %d), ticked %q (want LEON)", n, len(planner.Brands), ticked)
+	}
+}
+
+// TestTemplateKeepsBrandsAndOperatorMode checks ticked brands and the
+// Avoid/Only switch re-submit as they were, and the limit box is gone.
+func TestTemplateKeepsBrandsAndOperatorMode(t *testing.T) {
+	for _, avoid := range []bool{true, false} {
+		brands := []string{"Starbucks", "LEON"}
+		filters := searchFilters{Operators: []string{"Roadchef"}, AvoidOperators: avoid}
+		data := pageData{
+			Filters:      filters,
+			OperatorOpts: operatorOptions([]string{"Moto", "Roadchef"}, filters.Operators),
+			BrandGroups:  brandGroups(brands),
+			Brands:       brands,
+		}
+		var buf bytes.Buffer
+		if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+			t.Fatal(err)
+		}
+		page := buf.String()
+
+		q := url.Values{}
+		for _, m := range regexp.MustCompile(`<input type="checkbox" name="(brand|operator)" value="([^"]+)" checked>`).FindAllStringSubmatch(page, -1) {
+			q.Add(m[1], html.UnescapeString(m[2]))
+		}
+		if m := regexp.MustCompile(`(?s)<select name="operator_mode"[^>]*>.*?<option value="(\w+)" selected>`).FindStringSubmatch(page); m != nil {
+			q.Set("operator_mode", m[1])
+		}
+		r := httptest.NewRequest("GET", "/?"+q.Encode(), nil)
+		if got := parsePreferences(r.URL.Query()).Brands; !reflect.DeepEqual(got, brands) {
+			t.Errorf("brands re-submit as %q, want %q", got, brands)
+		}
+		if got := parseFilters(r); got.AvoidOperators != avoid || !reflect.DeepEqual(got.Operators, filters.Operators) {
+			t.Errorf("avoid=%v: re-submits as avoid=%v operators %q", avoid, got.AvoidOperators, got.Operators)
+		}
+		if !strings.Contains(page, "<summary>Starbucks or LEON</summary>") {
+			t.Error("brand dropdown heading doesn't list the chosen brands")
+		}
+		if strings.Contains(page, `name="limit"`) {
+			t.Error("the Services listed box should be gone")
+		}
 	}
 }

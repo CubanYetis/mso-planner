@@ -27,12 +27,16 @@ func checklist(f models.Facilities, prefs Preferences) []check {
 	}
 }
 
-// Filter drops the services missing anything the traveller requires, and
-// those off the route unless they accept a detour. Order is preserved.
+// Filter drops the services missing anything the traveller requires
+// (including, if they named any brands, all of those), and those off the
+// route unless they accept a detour. Order is preserved.
 func Filter(services []RouteService, prefs Preferences) []RouteService {
 	var out []RouteService
 	for _, s := range services {
 		if !prefs.Detour && !s.OnRoute() {
+			continue
+		}
+		if len(prefs.Brands) > 0 && len(brandsIn(s.Facilities, prefs.Brands)) == 0 {
 			continue
 		}
 		if meetsRequirements(s.Facilities, prefs) {
@@ -111,8 +115,8 @@ func preferredMet(f models.Facilities, prefs Preferences) int {
 	return n
 }
 
-// reasons explains a service's place in the results: each facility the
-// traveller asked for (required or preferred) that it has, then its rating.
+// reasons explains a service's place in the results: each facility and
+// brand the traveller asked for that it has, then its rating.
 func reasons(sa models.ServiceArea, prefs Preferences) []string {
 	var out []string
 	for _, c := range checklist(sa.Facilities, prefs) {
@@ -120,6 +124,7 @@ func reasons(sa models.ServiceArea, prefs Preferences) []string {
 			out = append(out, c.badge)
 		}
 	}
+	out = append(out, brandsIn(sa.Facilities, prefs.Brands)...)
 	if sa.MSOrating > 0 {
 		out = append(out, fmt.Sprintf("Rated %.1f", sa.MSOrating))
 	}

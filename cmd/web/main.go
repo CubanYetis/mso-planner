@@ -57,10 +57,13 @@ const defaultLimit = 200
 // and the narrowing options for browsing without a route.
 type searchFilters struct {
 	Road      string
-	Operators []string // any of these; see db.ListServicesOptions
-	Start     string
-	End       string
-	Limit     int
+	Operators []string // see db.ListServicesOptions
+	// AvoidOperators: skip services run by Operators, rather than keep
+	// only those. The default, as avoiding a chain is the usual reason.
+	AvoidOperators bool
+	Start          string
+	End            string
+	Limit          int
 
 	// StartPick and EndPick hold a place the traveller chose from the
 	// alternatives offered, as formatPick writes it; see parsePick.
@@ -93,6 +96,8 @@ type pageData struct {
 	Filters       searchFilters
 	OptionsSet    []string // options changed from their defaults, for the Options heading
 	OperatorOpts  []option
+	BrandGroups   []brandGroup
+	Brands        []string // chosen brands, for the dropdown's heading
 	PrefControls  []prefControl
 	Detour        bool
 	StopEvery     time.Duration
@@ -259,9 +264,10 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 		}
 
 		listed, err := pool.ListServices(ctx, db.ListServicesOptions{
-			Road:      filters.Road,
-			Roads:     route.Roads,
-			Operators: filters.Operators,
+			Road:           filters.Road,
+			Roads:          route.Roads,
+			Operators:      filters.Operators,
+			AvoidOperators: filters.AvoidOperators,
 			// planner.Filter below is what decides; this only stops the SQL
 			// LIMIT being spent on services that would be filtered out anyway.
 			WithFuel: prefs.Fuel == planner.Require,
@@ -285,6 +291,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			Filters:       filters,
 			OptionsSet:    optionsSet(prefs, filters),
 			OperatorOpts:  operatorOptions(operators, filters.Operators),
+			BrandGroups:   brandGroups(prefs.Brands),
+			Brands:        prefs.Brands,
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
 			StopEvery:     prefs.StopEvery,
@@ -318,11 +326,13 @@ func parseFilters(r *http.Request) searchFilters {
 	return searchFilters{
 		Road:      strings.ToUpper(strings.TrimSpace(query.Get("road"))),
 		Operators: nonEmpty(query["operator"]),
-		Start:     strings.TrimSpace(query.Get("start")),
-		StartPick: query.Get("start_pick"),
-		EndPick:   query.Get("end_pick"),
-		End:       strings.TrimSpace(query.Get("end")),
-		Limit:     limit,
+		// Anything but "only" avoids: that's the usual reason to pick one.
+		AvoidOperators: query.Get("operator_mode") != "only",
+		Start:          strings.TrimSpace(query.Get("start")),
+		StartPick:      query.Get("start_pick"),
+		EndPick:        query.Get("end_pick"),
+		End:            strings.TrimSpace(query.Get("end")),
+		Limit:          limit,
 	}
 }
 
@@ -351,6 +361,7 @@ func parsePreferences(query url.Values) planner.Preferences {
 		Fuel:    parseWant(query.Get("fuel")),
 		EV:      parseWant(query.Get("ev")),
 		DogWalk: parseWant(query.Get("dog")),
+		Brands:  parseBrands(query["brand"]),
 		Detour:  query.Get("detour") == "on",
 
 		StopEvery: parseStopEvery(query.Get("every")),
@@ -612,6 +623,45 @@ func selectServices(listed []models.ServiceArea, route routeData, prefs planner.
 	return rows, itinerary
 }
 
+// parseBrands keeps the brand names it recognises (see planner.Brands), in
+// their canonical spelling, each once.
+func parseBrands(values []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range values {
+		b, ok := planner.FindBrand(strings.TrimSpace(v))
+		if ok && !seen[b.Name] {
+			seen[b.Name] = true
+			out = append(out, b.Name)
+		}
+	}
+	return out
+}
+
+// brandGroup is one heading in the brand picker, with its brands.
+type brandGroup struct {
+	Name    string
+	Options []option
+}
+
+// brandGroups lays out planner.Brands under their group headings, in list
+// order, ticking those chosen.
+func brandGroups(chosen []string) []brandGroup {
+	isChosen := map[string]bool{}
+	for _, c := range chosen {
+		isChosen[c] = true
+	}
+	var groups []brandGroup
+	for _, b := range planner.Brands {
+		if len(groups) == 0 || groups[len(groups)-1].Name != b.Group {
+			groups = append(groups, brandGroup{Name: b.Group})
+		}
+		g := &groups[len(groups)-1]
+		g.Options = append(g.Options, option{Value: b.Name, Label: b.Name, Selected: isChosen[b.Name]})
+	}
+	return groups
+}
+
 // nonEmpty trims each value and drops the blank ones.
 func nonEmpty(values []string) []string {
 	var out []string
@@ -664,8 +714,15 @@ func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
 	if filters.Road != "" {
 		out = append(out, "road "+filters.Road)
 	}
+	if len(prefs.Brands) > 0 {
+		out = append(out, strings.Join(prefs.Brands, " or "))
+	}
 	if len(filters.Operators) > 0 {
-		out = append(out, "operator "+strings.Join(filters.Operators, " or "))
+		verb := "only"
+		if filters.AvoidOperators {
+			verb = "avoid"
+		}
+		out = append(out, verb+" "+strings.Join(filters.Operators, " or "))
 	}
 	if filters.Limit != defaultLimit {
 		out = append(out, fmt.Sprintf("limit %d", filters.Limit))

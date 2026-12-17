@@ -429,10 +429,13 @@ func (p *Pool) QueryByRoad(ctx context.Context, road string) ([]models.ServiceAr
 type ListServicesOptions struct {
 	Road      string
 	Roads     []string
-	Operators []string // any of these, matched as operatorNames does
-	WithFuel  bool
-	WithEV    bool
-	Limit     int
+	Operators []string // matched as operatorNames does
+	// AvoidOperators drops services run by any of Operators, instead of
+	// keeping only those. Services with no operator are never dropped.
+	AvoidOperators bool
+	WithFuel       bool
+	WithEV         bool
+	Limit          int
 }
 
 // operatorNames is SQL that splits a service's operator field into its
@@ -500,7 +503,11 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 			lower = append(lower, strings.ToLower(strings.TrimSpace(o)))
 		}
 		args = append(args, lower)
-		clauses = append(clauses, fmt.Sprintf("EXISTS (SELECT 1 FROM (%s) n WHERE lower(n.name) = ANY($%d))", operatorNames, len(args)))
+		match := fmt.Sprintf("EXISTS (SELECT 1 FROM (%s) n WHERE lower(n.name) = ANY($%d))", operatorNames, len(args))
+		if opts.AvoidOperators {
+			match = "NOT " + match
+		}
+		clauses = append(clauses, match)
 	}
 
 	if opts.Limit <= 0 {

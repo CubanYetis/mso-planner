@@ -43,6 +43,9 @@
     .multi-list { position: absolute; z-index: 1000; left: 0; right: 0; margin-top: 4px; max-height: 260px; overflow-y: auto; background: #fff; border: 1px solid #d1d5db; border-radius: 10px; box-shadow: 0 4px 12px rgb(15 23 42 / 0.12); padding: 6px 0; }
     label.check { display: block; font-weight: 400; margin: 0; padding: 5px 12px; cursor: pointer; }
     label.check:hover { background: #f1f5f9; }
+    .multi-group { padding: 8px 12px 2px; font-size: 0.8rem; font-weight: 700; color: var(--grey); text-transform: uppercase; }
+    .mode-pick { display: grid; grid-template-columns: auto 1fr; gap: 6px; }
+    .mode-pick select { width: auto; }
 
     /* Route: itinerary beside the map, stacked on narrow screens. */
     .route { display: grid; grid-template-columns: minmax(280px, 1fr) 2fr; gap: 20px; margin-bottom: 20px; }
@@ -126,18 +129,31 @@
             <span class="small">Up to 5 km away; the detour shown is a rough there-and-back.</span>
           </div>
           <div>
-            <label>Operator</label>
+            <label>Food &amp; coffee</label>
             <details class="multi">
-              <summary>{{if .Filters.Operators}}{{join .Filters.Operators ", "}}{{else}}Any{{end}}</summary>
+              <summary>{{if .Brands}}{{join .Brands " or "}}{{else}}Any{{end}}</summary>
               <div class="multi-list">
-                {{range .OperatorOpts}}<label class="check"><input type="checkbox" name="operator" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
-                {{end}}
+                {{range .BrandGroups}}<div class="multi-group">{{.Name}}</div>
+                {{range .Options}}<label class="check"><input type="checkbox" name="brand" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
+                {{end}}{{end}}
               </div>
             </details>
           </div>
           <div>
-            <label for="limit">Services listed</label>
-            <input id="limit" name="limit" type="number" min="10" max="1000" value="{{.Filters.Limit}}">
+            <label>Operator</label>
+            <div class="mode-pick">
+              <select name="operator_mode" aria-label="Avoid or only these operators">
+                <option value="avoid"{{if .Filters.AvoidOperators}} selected{{end}}>Avoid</option>
+                <option value="only"{{if not .Filters.AvoidOperators}} selected{{end}}>Only</option>
+              </select>
+              <details class="multi">
+                <summary>{{if .Filters.Operators}}{{join .Filters.Operators ", "}}{{else}}None{{end}}</summary>
+                <div class="multi-list">
+                  {{range .OperatorOpts}}<label class="check"><input type="checkbox" name="operator" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
+                  {{end}}
+                </div>
+              </details>
+            </div>
           </div>
         </div>
       </details>

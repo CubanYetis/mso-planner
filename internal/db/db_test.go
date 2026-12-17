@@ -480,16 +480,34 @@ func TestOperators(t *testing.T) {
 		{[]string{"BP"}, nil}, // whole names only: BP isn't BP Express
 	}
 	for _, tt := range tests {
-		services, err := p.ListServices(ctx, ListServicesOptions{Operators: tt.operators})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var slugs []string
-		for _, s := range services {
-			slugs = append(slugs, s.Slug)
-		}
-		if !reflect.DeepEqual(slugs, tt.want) {
-			t.Errorf("Operators %q: got %q, want %q", tt.operators, slugs, tt.want)
+		if got := listSlugs(t, p, ListServicesOptions{Operators: tt.operators}); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("Operators %q: got %q, want %q", tt.operators, got, tt.want)
 		}
 	}
+
+	avoid := []struct {
+		operators []string
+		want      []string
+	}{
+		{[]string{"Moto"}, []string{"blank", "null", "pair"}}, // no operator is never avoided
+		{[]string{"BP Express", "Asda Express"}, []string{"blank", "null", "plain"}},
+	}
+	for _, tt := range avoid {
+		if got := listSlugs(t, p, ListServicesOptions{Operators: tt.operators, AvoidOperators: true}); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("avoiding %q: got %q, want %q", tt.operators, got, tt.want)
+		}
+	}
+}
+
+func listSlugs(t *testing.T, p *Pool, opts ListServicesOptions) []string {
+	t.Helper()
+	services, err := p.ListServices(testContext(t), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slugs []string
+	for _, s := range services {
+		slugs = append(slugs, s.Slug)
+	}
+	return slugs
 }
