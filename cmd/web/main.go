@@ -151,14 +151,24 @@ func main() {
 	}
 	defer pool.Close()
 
-	logger.Info("running migrations")
-	if err := pool.Migrate(ctx); err != nil {
-		logger.Error("migration failed", "error", err)
-		os.Exit(1)
+	// In read-only mode the web connects as a role that can only read, so
+	// a bug in the public-facing part can't be used to change anything. The
+	// scraper owns the schema and runs the migrations; place searches are
+	// cached in memory instead of in Postgres.
+	geoCache := pool
+	if readOnly(os.Getenv("MSO_READ_ONLY")) {
+		logger.Info("read-only: not migrating, caching place searches in memory")
+		geoCache = nil
+	} else {
+		logger.Info("running migrations")
+		if err := pool.Migrate(ctx); err != nil {
+			logger.Error("migration failed", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", makeHandler(pool, geo.NewGeocoder(geoCfg, pool), geo.NewRouter(geoCfg), planner.DefaultBrands()))
+	mux.HandleFunc("/", makeHandler(pool, geo.NewGeocoder(geoCfg, geoCache), geo.NewRouter(geoCfg), planner.DefaultBrands()))
 	mux.HandleFunc("/healthz", makeHealthzHandler(pool))
 	mux.HandleFunc("/favicon.ico", http.NotFound)
 
@@ -681,6 +691,17 @@ func brandGroups(brands, chosen []planner.Brand) []brandGroup {
 		g.Options = append(g.Options, option{Value: b.Name, Label: b.Name, Selected: isChosen[b.Name]})
 	}
 	return groups
+}
+
+// readOnly reads MSO_READ_ONLY. Only clear yeses count, so a typo leaves
+// the web in its normal mode, where it fails loudly at startup (migrating
+// needs write access) rather than quietly half-working.
+func readOnly(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
 }
 
 // nonEmpty trims each value and drops the blank ones.

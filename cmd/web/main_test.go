@@ -708,3 +708,14 @@ func TestTemplateOffersAlternativesWhenRoutingFails(t *testing.T) {
 // testBrands is the brand list the tests read forms with, built once as the
 // server builds it at startup.
 var testBrands = planner.DefaultBrands()
+
+func TestReadOnly(t *testing.T) {
+	for v, want := range map[string]bool{
+		"": false, "0": false, "false": false, "no": false, "ture": false,
+		"1": true, "true": true, "TRUE": true, " yes ": true,
+	} {
+		if got := readOnly(v); got != want {
+			t.Errorf("readOnly(%q) = %v, want %v", v, got, want)
+		}
+	}
+}

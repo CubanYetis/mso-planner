@@ -484,3 +484,59 @@ func TestFresh(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchMemoryCache covers the in-memory cache used when there's no
+// database cache (the web UI in read-only mode).
+func TestSearchMemoryCache(t *testing.T) {
+	srv, n := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("q") == "nowhere" {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		fmt.Fprint(w, donningtonResults)
+	})
+	g := NewGeocoder(testConfig(srv.URL), nil)
+	ctx := context.Background()
+
+	for _, q := range []string{"donnington park", "  Donnington  PARK "} {
+		if places, err := g.Search(ctx, q); err != nil || len(places) != 3 {
+			t.Fatalf("Search(%q) = %d places, %v; want 3", q, len(places), err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := g.Search(ctx, "nowhere"); !errors.Is(err, ErrNoResults) {
+			t.Fatalf("Search(nowhere) err = %v, want ErrNoResults", err)
+		}
+	}
+	if n.Load() != 2 {
+		t.Fatalf("%d upstream requests, want 2 (repeats from memory)", n.Load())
+	}
+
+	// An entry past its TTL is looked up again.
+	g.memMu.Lock()
+	e := g.mem["nowhere"]
+	e.fetchedAt = time.Now().Add(-2 * placeSearchMissTTL)
+	g.mem["nowhere"] = e
+	g.memMu.Unlock()
+	if _, err := g.Search(ctx, "nowhere"); !errors.Is(err, ErrNoResults) {
+		t.Fatalf("Search(nowhere) err = %v, want ErrNoResults", err)
+	}
+	if n.Load() != 3 {
+		t.Errorf("%d upstream requests, want 3 (stale entry refetched)", n.Load())
+	}
+}
+
+func TestMemoryCacheIsCapped(t *testing.T) {
+	g := NewGeocoder(testConfig("http://unused.invalid"), nil)
+	for i := 0; i < maxMemPlaces+50; i++ {
+		g.memPut(fmt.Sprintf("query %d", i), nil)
+	}
+	if len(g.mem) != maxMemPlaces {
+		t.Errorf("%d entries, want the cap of %d", len(g.mem), maxMemPlaces)
+	}
+	// Replacing an entry already there doesn't evict anything.
+	g.memPut(fmt.Sprintf("query %d", maxMemPlaces+49), []Place{{Label: "x"}})
+	if len(g.mem) != maxMemPlaces {
+		t.Errorf("after an update: %d entries, want %d", len(g.mem), maxMemPlaces)
+	}
+}
