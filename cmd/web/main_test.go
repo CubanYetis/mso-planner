@@ -447,11 +447,10 @@ func TestAltLinks(t *testing.T) {
 func TestTemplateShowsPlacesAndAlternatives(t *testing.T) {
 	data := pageData{
 		Filters: searchFilters{Start: "Here, Shire", StartPick: "52.000000,-1.000000,Here, Shire"},
-		Route: routeData{
-			Start: "Here, Shire", End: "There, Shire",
-			Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}},
-		},
-		ToAlts: []altLink{{Label: "There, Elsewhere", URL: "/?end=There%2C+Elsewhere"}, {Label: "Thereabouts", URL: "/?end=Thereabouts"}},
+		From:    endpoint{Place: geo.Place{Label: "Here, Shire"}},
+		To:      endpoint{Place: geo.Place{Label: "There, Shire"}},
+		Route:   routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}},
+		ToAlts:  []altLink{{Label: "There, Elsewhere", URL: "/?end=There%2C+Elsewhere"}, {Label: "Thereabouts", URL: "/?end=Thereabouts"}},
 	}
 	var buf bytes.Buffer
 	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
@@ -671,5 +670,37 @@ func TestTemplateCarriesHiddenFilters(t *testing.T) {
 	page = render(searchFilters{Limit: defaultLimit})
 	if strings.Contains(page, `name="road"`) || strings.Contains(page, `name="limit"`) {
 		t.Error("hidden road/limit written when neither was set")
+	}
+}
+
+// TestTemplateOffersAlternativesWhenRoutingFails is a regression test: if
+// the best match for an end can't be routed to, its alternatives used to
+// vanish along with the itinerary, leaving no way to pick a better one.
+func TestTemplateOffersAlternativesWhenRoutingFails(t *testing.T) {
+	data := pageData{
+		From:       endpoint{Place: geo.Place{Label: "Island Place, Scilly"}},
+		To:         endpoint{Place: geo.Place{Label: "Leeds, West Yorkshire"}},
+		FromAlts:   []altLink{{Label: "Island Place, Mainland", URL: "/?start=Island+Place%2C+Mainland"}},
+		RouteError: "route error: no route found",
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	for _, want := range []string{"route error: no route found", "From <strong>Island Place, Scilly</strong>", ">Island Place, Mainland</a>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+
+	// With nothing else to offer, the error stands alone.
+	buf.Reset()
+	data.FromAlts = nil
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), `class="ends-retry"`) {
+		t.Error("ends shown under a routing error with no alternatives to offer")
 	}
 }

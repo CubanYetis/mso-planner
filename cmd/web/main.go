@@ -248,16 +248,18 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 				}
 				routeError = strings.Join(msgs, ". ")
 			default:
+				// Show what was matched, and keep it on the next search.
+				// Done before routing, so that if the best match can't be
+				// routed to, the alternatives are still offered.
+				filters.Start, filters.StartPick = from.Place.Label, formatPick(from.Place)
+				filters.End, filters.EndPick = to.Place.Label, formatPick(to.Place)
+				fromAlts, toAlts = altLinks(r.URL.Query(), filters, from, to)
+
 				var err error
 				route, err = planRoute(ctx, rt, from.Place, to.Place)
 				if err != nil {
 					routeError = fmt.Sprintf("route error: %v", err)
-					break
 				}
-				// Show what was matched, and keep it on the next search.
-				filters.Start, filters.StartPick = from.Place.Label, formatPick(from.Place)
-				filters.End, filters.EndPick = to.Place.Label, formatPick(to.Place)
-				fromAlts, toAlts = altLinks(r.URL.Query(), filters, from, to)
 			}
 		}
 

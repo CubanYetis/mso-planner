@@ -175,6 +175,9 @@
 
       {{if .RouteError}}
         <div class="error">{{.RouteError}}</div>
+        {{/* Both ends were found but couldn't be routed between: offer the
+             other candidates, as one of them may well work. */}}
+        {{if and (not .Route.Geometry) (or .FromAlts .ToAlts)}}<div class="ends-retry">{{template "ends" .}}</div>{{end}}
       {{end}}
     </form>
 
@@ -182,10 +185,7 @@
     <div class="route">
       <div class="card">
         <h2>Itinerary</h2>
-        <p class="end"><span class="end-dot" style="background:#16a34a"></span>From <strong>{{.Route.Start}}</strong>
-          {{with .FromAlts}}<br><span class="small">Not this? {{range $i, $a := .}}{{if $i}} · {{end}}<a href="{{$a.URL}}">{{$a.Label}}</a>{{end}}</span>{{end}}</p>
-        <p class="end"><span class="end-dot" style="background:#dc2626"></span>To <strong>{{.Route.End}}</strong>
-          {{with .ToAlts}}<br><span class="small">Not this? {{range $i, $a := .}}{{if $i}} · {{end}}<a href="{{$a.URL}}">{{$a.Label}}</a>{{end}}</span>{{end}}</p>
+        {{template "ends" .}}
         <p class="route-line small">{{printf "%.0f" .Route.DistanceKM}} km, about {{hm .Route.Time}}{{if .Route.Roads}}, via {{join .Route.Roads ", "}}{{end}}</p>
         {{if not .StopEvery}}
         <p class="small">No stop schedule: choose an interval under "Stop every" to plan one.</p>
@@ -321,3 +321,10 @@
   </script>
 </body>
 </html>
+
+{{define "ends"}}
+        <p class="end"><span class="end-dot" style="background:#16a34a"></span>From <strong>{{.From.Place.Label}}</strong>
+          {{with .FromAlts}}<br><span class="small">Not this? {{range $i, $a := .}}{{if $i}} · {{end}}<a href="{{$a.URL}}">{{$a.Label}}</a>{{end}}</span>{{end}}</p>
+        <p class="end"><span class="end-dot" style="background:#dc2626"></span>To <strong>{{.To.Place.Label}}</strong>
+          {{with .ToAlts}}<br><span class="small">Not this? {{range $i, $a := .}}{{if $i}} · {{end}}<a href="{{$a.URL}}">{{$a.Label}}</a>{{end}}</span>{{end}}</p>
+{{end}}
