@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -36,7 +35,7 @@ const (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-var templates = template.Must(template.New("dashboard").Funcs(template.FuncMap{
+var templates = template.Must(template.New("page").Funcs(template.FuncMap{
 	"join": strings.Join,
 	"yesno": func(v bool) string {
 		if v {
@@ -51,7 +50,12 @@ var templates = template.Must(template.New("dashboard").Funcs(template.FuncMap{
 // cap inside db.ListServices.
 const maxListLimit = 1000
 
-type dashboardFilters struct {
+// defaultLimit is how many services the list shows unless asked otherwise.
+const defaultLimit = 200
+
+// searchFilters are the non-preference search fields: where from and to,
+// and the narrowing options for browsing without a route.
+type searchFilters struct {
 	Road     string
 	Operator string
 	Start    string
@@ -79,23 +83,22 @@ func (r routeData) Time() time.Duration {
 	return time.Duration(r.Duration * float64(time.Second))
 }
 
-type dashboardData struct {
-	Total           int
-	WithFuel        int
-	WithEV          int
-	Filters         dashboardFilters
-	PrefControls    []prefControl
-	Detour          bool
-	StopEvery       time.Duration
-	StopEveryOpts   []option
-	StopSlack       time.Duration // how far either side of a target a stop may be
-	Itinerary       []itineraryRow
-	StopNumbers     map[string]int // slug -> stop number, to mark table rows
-	Services        []planner.RouteService
-	Error           string
-	Route           routeData
-	RouteGeometryJS template.JS
-	RouteError      string
+// pageData is everything index.html renders.
+type pageData struct {
+	Filters       searchFilters
+	OptionsSet    []string // options changed from their defaults, for the Options heading
+	PrefControls  []prefControl
+	Detour        bool
+	StopEvery     time.Duration
+	StopEveryOpts []option
+	StopSlack     time.Duration // how far either side of a target a stop may be
+	Itinerary     []itineraryRow
+	StopNumbers   map[string]int // slug -> stop number, to mark table rows
+	Services      []planner.RouteService
+	Error         string
+	Route         routeData
+	MapPoints     []mapPoint
+	RouteError    string
 }
 
 // main configures the application dependencies and starts the HTTP server. It
@@ -153,7 +156,7 @@ func main() {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		logger.Info("dashboard listening", "addr", addr)
+		logger.Info("listening", "addr", addr)
 		serveErr <- srv.ListenAndServe()
 	}()
 
@@ -197,21 +200,16 @@ func makeHealthzHandler(p pinger) http.HandlerFunc {
 	}
 }
 
-// makeHandler builds the dashboard handler with its database and geo clients.
+// makeHandler builds the page handler with its database and geo clients.
 func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		filters := parseFilters(r)
 		prefs := parsePreferences(r.URL.Query())
 		ctx := r.Context()
 
-		total, withFuel, withEV, err := pool.Stats(ctx)
-		if err != nil {
-			renderTemplate(w, dashboardData{Error: fmt.Sprintf("could not load stats: %v", err)})
-			return
-		}
-
 		var route routeData
 		var routeError string
+		var err error
 		if filters.Start != "" && filters.End != "" {
 			route, err = planRoute(ctx, gc, rt, filters.Start, filters.End)
 			if err != nil {
@@ -233,52 +231,46 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			Limit:    maxListLimit,
 		})
 		if err != nil {
-			renderTemplate(w, dashboardData{Error: fmt.Sprintf("could not load services: %v", err)})
+			renderTemplate(w, pageData{Error: fmt.Sprintf("could not load services: %v", err)})
 			return
 		}
 
 		services, itinerary := selectServices(listed, route, prefs, filters.Limit)
 		rows, stopNumbers := numberStops(itinerary)
-
-		routeJSON := template.JS("null")
+		var points []mapPoint
 		if len(route.Geometry) > 0 {
-			b, err := json.Marshal(route.Geometry)
-			if err == nil {
-				routeJSON = template.JS(b)
-			}
+			points = mapPoints(services, stopNumbers, itinerary)
 		}
 
-		renderTemplate(w, dashboardData{
-			Total:           total,
-			WithFuel:        withFuel,
-			WithEV:          withEV,
-			Filters:         filters,
-			PrefControls:    prefControls(prefs),
-			Detour:          prefs.Detour,
-			StopEvery:       prefs.StopEvery,
-			StopEveryOpts:   stopEveryOptions(prefs.StopEvery),
-			StopSlack:       planner.ScheduleSlack(prefs.StopEvery),
-			Itinerary:       rows,
-			StopNumbers:     stopNumbers,
-			Services:        services,
-			Route:           route,
-			RouteGeometryJS: routeJSON,
-			RouteError:      routeError,
+		renderTemplate(w, pageData{
+			Filters:       filters,
+			OptionsSet:    optionsSet(prefs, filters),
+			PrefControls:  prefControls(prefs),
+			Detour:        prefs.Detour,
+			StopEvery:     prefs.StopEvery,
+			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
+			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
+			Itinerary:     rows,
+			StopNumbers:   stopNumbers,
+			Services:      services,
+			Route:         route,
+			MapPoints:     points,
+			RouteError:    routeError,
 		})
 	}
 }
 
-// parseFilters reads the dashboard filters from the query string.
-func parseFilters(r *http.Request) dashboardFilters {
+// parseFilters reads the search filters from the query string.
+func parseFilters(r *http.Request) searchFilters {
 	query := r.URL.Query()
-	limit := 200
+	limit := defaultLimit
 	if v := query.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			limit = n
 		}
 	}
 
-	return dashboardFilters{
+	return searchFilters{
 		Road:     strings.ToUpper(strings.TrimSpace(query.Get("road"))),
 		Operator: strings.TrimSpace(query.Get("operator")),
 		Start:    strings.TrimSpace(query.Get("start")),
@@ -450,7 +442,7 @@ func planRoute(ctx context.Context, gc *geo.Geocoder, rt *geo.Router, start, end
 	}, nil
 }
 
-func renderTemplate(w http.ResponseWriter, data dashboardData) {
+func renderTemplate(w http.ResponseWriter, data pageData) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := templates.ExecuteTemplate(w, "index.html", data); err != nil {
 		http.Error(w, "template rendering failed", http.StatusInternalServerError)
@@ -497,6 +489,73 @@ func selectServices(listed []models.ServiceArea, route routeData, prefs planner.
 		}
 	}
 	return rows, itinerary
+}
+
+// optionsSet describes, briefly, each option that differs from its
+// default, so the collapsed Options heading shows what's in effect.
+func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
+	var out []string
+	for _, c := range prefControls(prefs) {
+		switch c.Value {
+		case planner.Prefer:
+			out = append(out, c.Label+" nice to have")
+		case planner.Require:
+			out = append(out, c.Label+" must have")
+		}
+	}
+	if prefs.Detour {
+		out = append(out, "detours")
+	}
+	if filters.Road != "" {
+		out = append(out, "road "+filters.Road)
+	}
+	if filters.Operator != "" {
+		out = append(out, "operator "+filters.Operator)
+	}
+	if filters.Limit != defaultLimit {
+		out = append(out, fmt.Sprintf("limit %d", filters.Limit))
+	}
+	return out
+}
+
+// mapPoint is one service marker for the map, built here so the template
+// can hand it to the page's script as JSON (html/template encodes Go values
+// in a <script> as JSON, escaping them safely).
+type mapPoint struct {
+	Lat   float64 `json:"lat"`
+	Lon   float64 `json:"lon"`
+	Name  string  `json:"name"`
+	URL   string  `json:"url"`
+	Label string  `json:"label"` // one line under the name in the popup
+	Stop  int     `json:"stop"`  // itinerary stop number; 0 if not a chosen stop
+}
+
+// mapPoints turns the route's services into map markers. Chosen stops are
+// labelled with their stop number and time; the rest with rank and how far
+// along the route they are. Only call it with a route: without one the
+// services have no place on it.
+func mapPoints(services []planner.RouteService, stopNumbers map[string]int, itinerary []planner.Stop) []mapPoint {
+	at := map[string]time.Duration{}
+	for _, st := range itinerary {
+		if !st.Gap {
+			at[st.Service.Slug] = st.At
+		}
+	}
+	var out []mapPoint
+	for _, s := range services {
+		p := mapPoint{Lat: s.Latitude, Lon: s.Longitude, Name: s.Name, URL: s.MSOURL, Stop: stopNumbers[s.Slug]}
+		detour := "on route"
+		if !s.OnRoute() {
+			detour = fmt.Sprintf("~%.1f km detour", s.DetourKM())
+		}
+		if p.Stop > 0 {
+			p.Label = fmt.Sprintf("Stop %d · %s · %.0f km · %s", p.Stop, formatHM(at[s.Slug]), s.AlongKM(), detour)
+		} else {
+			p.Label = fmt.Sprintf("Rank #%d · %.0f km · %s", s.Rank, s.AlongKM(), detour)
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // wrapServices lists services without route positions, for when no route

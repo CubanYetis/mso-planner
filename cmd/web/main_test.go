@@ -18,7 +18,7 @@ import (
 // TestTemplateRenders guards the field references in index.html — a typo in
 // the template fails at runtime, not at build time, without this.
 func TestTemplateRenders(t *testing.T) {
-	data := dashboardData{
+	data := pageData{
 		Services: []planner.RouteService{
 			{ServiceArea: models.ServiceArea{Name: "Test Services"}, AlongMeters: 42000},
 		},
@@ -27,7 +27,7 @@ func TestTemplateRenders(t *testing.T) {
 	if err := templates.ExecuteTemplate(io.Discard, "index.html", data); err != nil {
 		t.Fatalf("render with route: %v", err)
 	}
-	if err := templates.ExecuteTemplate(io.Discard, "index.html", dashboardData{}); err != nil {
+	if err := templates.ExecuteTemplate(io.Discard, "index.html", pageData{}); err != nil {
 		t.Fatalf("render without route: %v", err)
 	}
 }
@@ -73,7 +73,7 @@ func TestTemplateKeepsPreferences(t *testing.T) {
 		{Fuel: planner.Prefer, StopEvery: 0}, // schedule turned off
 	} {
 		var buf bytes.Buffer
-		data := dashboardData{
+		data := pageData{
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
@@ -165,7 +165,7 @@ func TestTemplateShowsItinerary(t *testing.T) {
 		{Target: 2 * time.Hour, At: 105 * time.Minute, Service: chosen},
 		{Target: 225 * time.Minute, At: 225 * time.Minute, Gap: true},
 	})
-	data := dashboardData{
+	data := pageData{
 		Route:       route,
 		StopEvery:   2 * time.Hour,
 		StopSlack:   30 * time.Minute,
@@ -178,7 +178,7 @@ func TestTemplateShowsItinerary(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"<strong>Stop 1: 1h45</strong>",
+		`data-stop="1">Stop 1: 1h45</button>`,
 		"Chosen Services</a>",
 		"No suitable stop around 3h45",
 		"within 30m either side",
@@ -200,14 +200,14 @@ func TestTemplateShowsItinerary(t *testing.T) {
 		t.Error("missing short-trip message")
 	}
 
-	// No schedule wanted: no card at all.
+	// No schedule wanted: the card still shows the route, and says so.
 	buf.Reset()
 	data.StopEvery = 0
 	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), "<h2>Itinerary</h2>") {
-		t.Error("itinerary card shown with no schedule wanted")
+	if !strings.Contains(buf.String(), "No stop schedule") || strings.Contains(buf.String(), `<ul class="itinerary">`) {
+		t.Error("with no schedule wanted, want the no-schedule note and no stop list")
 	}
 }
 
@@ -215,7 +215,7 @@ func TestTemplateShowsItinerary(t *testing.T) {
 // show the estimate.
 func TestTemplateShowsDetour(t *testing.T) {
 	var buf bytes.Buffer
-	data := dashboardData{
+	data := pageData{
 		Services: []planner.RouteService{
 			{ServiceArea: models.ServiceArea{Name: "On"}, OffRouteMeters: 300},
 			{ServiceArea: models.ServiceArea{Name: "Off"}, OffRouteMeters: 2600},
@@ -236,7 +236,7 @@ func TestTemplateShowsDetour(t *testing.T) {
 // stop's rank and its badges.
 func TestTemplateShowsRankAndReasons(t *testing.T) {
 	var buf bytes.Buffer
-	data := dashboardData{
+	data := pageData{
 		Services: []planner.RouteService{{
 			ServiceArea: models.ServiceArea{Name: "Test Services"},
 			Rank:        3,
@@ -301,5 +301,69 @@ func TestSelectServicesLimitAfterDetour(t *testing.T) {
 	}
 	if got, _ := selectServices(listed, routeData{Geometry: route}, planner.Preferences{Detour: true}, 1); len(got) != 1 || got[0].Slug != "off-route" {
 		t.Errorf("detour on: got %+v, want just off-route (better rated)", got)
+	}
+}
+
+func TestOptionsSet(t *testing.T) {
+	defaults := searchFilters{Limit: defaultLimit}
+	if got := optionsSet(planner.Preferences{StopEvery: 2 * time.Hour}, defaults); got != nil {
+		t.Errorf("defaults: got %q, want nothing", got)
+	}
+	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true}
+	filters := searchFilters{Road: "M1", Operator: "Moto", Limit: 50}
+	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "operator Moto", "limit 50"}
+	if got := optionsSet(prefs, filters); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestMapPoints(t *testing.T) {
+	stop := planner.RouteService{
+		ServiceArea:    models.ServiceArea{Slug: "stop", Name: "Stop Services", Latitude: 52.5, Longitude: -1},
+		AlongMeters:    89000,
+		Rank:           2,
+		OffRouteMeters: 100,
+	}
+	other := planner.RouteService{
+		ServiceArea:    models.ServiceArea{Slug: "other", Name: "Other Services", Latitude: 52.6, Longitude: -1.04},
+		AlongMeters:    100000,
+		Rank:           1,
+		OffRouteMeters: 2700,
+	}
+	itinerary := []planner.Stop{{At: 67 * time.Minute, Service: stop}}
+	got := mapPoints([]planner.RouteService{stop, other}, map[string]int{"stop": 1}, itinerary)
+	want := []mapPoint{
+		{Lat: 52.5, Lon: -1, Name: "Stop Services", Stop: 1, Label: "Stop 1 · 1h07 · 89 km · on route"},
+		{Lat: 52.6, Lon: -1.04, Name: "Other Services", Label: "Rank #1 · 100 km · ~5.4 km detour"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestMapScriptEscapesNames checks scraped text reaches the map's script
+// as a JSON string, not as markup or code: a name containing </script>
+// must not end the script element.
+func TestMapScriptEscapesNames(t *testing.T) {
+	hostile := `Evil</script><script>alert(1)</script>`
+	data := pageData{
+		Route:     routeData{Start: hostile, Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}},
+		MapPoints: []mapPoint{{Lat: 52.5, Lon: -1, Name: hostile}},
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	if strings.Contains(page, "<script>alert(1)") {
+		t.Fatal("hostile name was written into the page unescaped")
+	}
+	for _, want := range []string{
+		`const routeGeometry = [{"lat":52,"lon":-1},{"lat":53,"lon":-1}];`,
+		`"name":"Evil\u003c/script\u003e`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %s", want)
+		}
 	}
 }
