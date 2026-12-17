@@ -116,6 +116,30 @@ func TestSchedule(t *testing.T) {
 	}
 }
 
+func TestFinalLeg(t *testing.T) {
+	stop := func(at time.Duration) Stop { return Stop{At: at, Service: at60} }
+	gap := func(at time.Duration) Stop { return Stop{At: at, Gap: true} }
+	tests := []struct {
+		name  string
+		stops []Stop
+		want  time.Duration
+	}{
+		{"no stops: the whole drive", nil, 6 * time.Hour},
+		{"from the last stop", []Stop{stop(2 * time.Hour), stop(4 * time.Hour)}, 2 * time.Hour},
+		{"a trailing gap doesn't count", []Stop{stop(time.Hour), gap(3 * time.Hour)}, 5 * time.Hour},
+		{"only gaps: from departure", []Stop{gap(2 * time.Hour), gap(4 * time.Hour)}, 6 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := FinalLeg(tt.stops, 6*time.Hour); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+var at60 = at("s", 60, 1)
+
 // TestScheduleNeverDrivesTooLong checks the promise the window makes: on a
 // route with a service every 10 km, no two consecutive stops (or departure
 // and the first stop, or the last stop and arrival) are more than every
