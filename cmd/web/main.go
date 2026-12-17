@@ -158,7 +158,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", makeHandler(pool, geo.NewGeocoder(geoCfg, pool), geo.NewRouter(geoCfg)))
+	mux.HandleFunc("/", makeHandler(pool, geo.NewGeocoder(geoCfg, pool), geo.NewRouter(geoCfg), planner.DefaultBrands()))
 	mux.HandleFunc("/healthz", makeHealthzHandler(pool))
 	mux.HandleFunc("/favicon.ico", http.NotFound)
 
@@ -222,10 +222,10 @@ func makeHealthzHandler(p pinger) http.HandlerFunc {
 }
 
 // makeHandler builds the page handler with its database and geo clients.
-func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFunc {
+func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []planner.Brand) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		filters := parseFilters(r)
-		prefs := parsePreferences(r.URL.Query())
+		prefs := parsePreferences(r.URL.Query(), brands)
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 		defer cancel()
 
@@ -301,8 +301,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			OptionsSet:    optionsSet(prefs, filters),
 			OperatorOpts:  operatorOptions(operators, filters.Operators),
 			DefaultLimit:  defaultLimit,
-			BrandGroups:   brandGroups(prefs.Brands),
-			Brands:        prefs.Brands,
+			BrandGroups:   brandGroups(brands, prefs.Brands),
+			Brands:        brandNames(prefs.Brands),
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
 			StopEvery:     prefs.StopEvery,
@@ -366,12 +366,12 @@ func prefControls(p planner.Preferences) []prefControl {
 // "prefer" or "require" per facility, anything else meaning don't care.
 // "on" and "1" mean require, so links from when these were checkboxes still
 // work. detour is a checkbox, so "on" when ticked and absent otherwise.
-func parsePreferences(query url.Values) planner.Preferences {
+func parsePreferences(query url.Values, brands []planner.Brand) planner.Preferences {
 	return planner.Preferences{
 		Fuel:    parseWant(query.Get("fuel")),
 		EV:      parseWant(query.Get("ev")),
 		DogWalk: parseWant(query.Get("dog")),
-		Brands:  parseBrands(query["brand"]),
+		Brands:  parseBrands(query["brand"], brands),
 		Detour:  query.Get("detour") == "on",
 
 		StopEvery: parseStopEvery(query.Get("every")),
@@ -635,17 +635,26 @@ func selectServices(listed []models.ServiceArea, route routeData, prefs planner.
 	return rows, itinerary
 }
 
-// parseBrands keeps the brand names it recognises (see planner.Brands), in
-// their canonical spelling, each once.
-func parseBrands(values []string) []string {
-	var out []string
+// parseBrands looks up the brand names it recognises in brands, each once,
+// in the order given; unknown names are dropped.
+func parseBrands(values []string, brands []planner.Brand) []planner.Brand {
+	var out []planner.Brand
 	seen := map[string]bool{}
 	for _, v := range values {
-		b, ok := planner.FindBrand(strings.TrimSpace(v))
+		b, ok := planner.FindBrand(brands, strings.TrimSpace(v))
 		if ok && !seen[b.Name] {
 			seen[b.Name] = true
-			out = append(out, b.Name)
+			out = append(out, b)
 		}
+	}
+	return out
+}
+
+// brandNames lists brands' names, for display.
+func brandNames(brands []planner.Brand) []string {
+	var out []string
+	for _, b := range brands {
+		out = append(out, b.Name)
 	}
 	return out
 }
@@ -656,15 +665,15 @@ type brandGroup struct {
 	Options []option
 }
 
-// brandGroups lays out planner.Brands under their group headings, in list
-// order, ticking those chosen.
-func brandGroups(chosen []string) []brandGroup {
+// brandGroups lays out brands under their group headings, in list order,
+// ticking those chosen.
+func brandGroups(brands, chosen []planner.Brand) []brandGroup {
 	isChosen := map[string]bool{}
 	for _, c := range chosen {
-		isChosen[c] = true
+		isChosen[c.Name] = true
 	}
 	var groups []brandGroup
-	for _, b := range planner.Brands {
+	for _, b := range brands {
 		if len(groups) == 0 || groups[len(groups)-1].Name != b.Group {
 			groups = append(groups, brandGroup{Name: b.Group})
 		}
@@ -727,7 +736,7 @@ func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
 		out = append(out, "road "+filters.Road)
 	}
 	if len(prefs.Brands) > 0 {
-		out = append(out, strings.Join(prefs.Brands, " or "))
+		out = append(out, strings.Join(brandNames(prefs.Brands), " or "))
 	}
 	if len(filters.Operators) > 0 {
 		verb := "only"

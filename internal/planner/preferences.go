@@ -23,9 +23,9 @@ type Preferences struct {
 	// the zero value stays "no preferences" here.
 	StopEvery time.Duration
 
-	// Brands, if any, are coffee or food chains (names from Brands): only
+	// Brands, if any, are coffee or food chains (see DefaultBrands): only
 	// services with at least one of them are kept.
-	Brands []string
+	Brands []Brand
 }
 
 // Want is how much the traveller cares about one facility.

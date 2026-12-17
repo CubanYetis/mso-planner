@@ -60,7 +60,7 @@ func TestParsePreferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := parsePreferences(q); !reflect.DeepEqual(got, tt.want) {
+			if got := parsePreferences(q, testBrands); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parsePreferences(%q) = %+v, want %+v", tt.query, got, tt.want)
 			}
 		})
@@ -97,7 +97,7 @@ func TestTemplateKeepsPreferences(t *testing.T) {
 		if regexp.MustCompile(`<input id="detour" name="detour" type="checkbox" checked>`).MatchString(buf.String()) {
 			q.Set("detour", "on")
 		}
-		if got := parsePreferences(q); !reflect.DeepEqual(got, prefs) {
+		if got := parsePreferences(q, testBrands); !reflect.DeepEqual(got, prefs) {
 			t.Errorf("form re-submits as %+v, want %+v (selected: %v)", got, prefs, q)
 		}
 	}
@@ -322,7 +322,7 @@ func TestOptionsSet(t *testing.T) {
 	if got := optionsSet(planner.Preferences{StopEvery: 2 * time.Hour}, defaults); got != nil {
 		t.Errorf("defaults: got %q, want nothing", got)
 	}
-	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, Brands: []string{"Starbucks", "LEON"}}
+	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, Brands: parseBrands([]string{"Starbucks", "LEON"}, testBrands)}
 	filters := searchFilters{Road: "M1", Operators: []string{"Moto", "Roadchef"}, Limit: 50}
 	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "Starbucks or LEON", "only Moto or Roadchef", "limit 50"}
 	if got := optionsSet(prefs, filters); !reflect.DeepEqual(got, want) {
@@ -437,7 +437,7 @@ func TestAltLinks(t *testing.T) {
 	if q.Get("every") != "90" || q.Get("dog") != "require" {
 		t.Errorf("other options lost: %v", q)
 	}
-	if got := parsePreferences(q); got.StopEvery != 90*time.Minute || got.DogWalk != planner.Require {
+	if got := parsePreferences(q, testBrands); got.StopEvery != 90*time.Minute || got.DogWalk != planner.Require {
 		t.Errorf("preferences from link = %+v", got)
 	}
 }
@@ -534,7 +534,7 @@ func TestTemplateKeepsOperators(t *testing.T) {
 }
 
 func TestParseBrands(t *testing.T) {
-	got := parseBrands([]string{"starbucks", "LEON", "Starbucks", "Not A Brand", " greggs "})
+	got := brandNames(parseBrands([]string{"starbucks", "LEON", "Starbucks", "Not A Brand", " greggs "}, testBrands))
 	if want := []string{"Starbucks", "LEON", "Greggs"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q (canonical names, once each, unknown dropped)", got, want)
 	}
@@ -555,7 +555,7 @@ func TestParseFiltersOperatorMode(t *testing.T) {
 }
 
 func TestBrandGroups(t *testing.T) {
-	groups := brandGroups([]string{"LEON"})
+	groups := brandGroups(testBrands, parseBrands([]string{"LEON"}, testBrands))
 	if len(groups) != 2 || groups[0].Name != "Coffee" || groups[1].Name != "Food" {
 		t.Fatalf("groups = %+v, want Coffee then Food", groups)
 	}
@@ -568,8 +568,8 @@ func TestBrandGroups(t *testing.T) {
 			}
 		}
 	}
-	if n != len(planner.Brands) || !reflect.DeepEqual(ticked, []string{"LEON"}) {
-		t.Errorf("%d options (want %d), ticked %q (want LEON)", n, len(planner.Brands), ticked)
+	if n != len(testBrands) || !reflect.DeepEqual(ticked, []string{"LEON"}) {
+		t.Errorf("%d options (want %d), ticked %q (want LEON)", n, len(testBrands), ticked)
 	}
 }
 
@@ -582,7 +582,7 @@ func TestTemplateKeepsBrandsAndOperatorMode(t *testing.T) {
 		data := pageData{
 			Filters:      filters,
 			OperatorOpts: operatorOptions([]string{"Moto", "Roadchef"}, filters.Operators),
-			BrandGroups:  brandGroups(brands),
+			BrandGroups:  brandGroups(testBrands, parseBrands(brands, testBrands)),
 			Brands:       brands,
 		}
 		var buf bytes.Buffer
@@ -599,7 +599,7 @@ func TestTemplateKeepsBrandsAndOperatorMode(t *testing.T) {
 			q.Set("operator_mode", m[1])
 		}
 		r := httptest.NewRequest("GET", "/?"+q.Encode(), nil)
-		if got := parsePreferences(r.URL.Query()).Brands; !reflect.DeepEqual(got, brands) {
+		if got := brandNames(parsePreferences(r.URL.Query(), testBrands).Brands); !reflect.DeepEqual(got, brands) {
 			t.Errorf("brands re-submit as %q, want %q", got, brands)
 		}
 		if got := parseFilters(r); got.AvoidOperators != avoid || !reflect.DeepEqual(got.Operators, filters.Operators) {
@@ -619,7 +619,7 @@ func TestTemplateKeepsBrandsAndOperatorMode(t *testing.T) {
 // Avoid/Only switch, then the detour checkbox last.
 func TestOptionsOrder(t *testing.T) {
 	var buf bytes.Buffer
-	data := pageData{PrefControls: prefControls(planner.Preferences{}), BrandGroups: brandGroups(nil)}
+	data := pageData{PrefControls: prefControls(planner.Preferences{}), BrandGroups: brandGroups(testBrands, nil)}
 	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
 		t.Fatal(err)
 	}
@@ -704,3 +704,7 @@ func TestTemplateOffersAlternativesWhenRoutingFails(t *testing.T) {
 		t.Error("ends shown under a routing error with no alternatives to offer")
 	}
 }
+
+// testBrands is the brand list the tests read forms with, built once as the
+// server builds it at startup.
+var testBrands = planner.DefaultBrands()

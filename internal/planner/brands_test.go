@@ -34,7 +34,7 @@ func TestBrandIn(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.brand+" in "+tt.catering, func(t *testing.T) {
-			b, ok := FindBrand(tt.brand)
+			b, ok := FindBrand(DefaultBrands(), tt.brand)
 			if !ok {
 				t.Fatalf("no brand %q", tt.brand)
 			}
@@ -46,7 +46,7 @@ func TestBrandIn(t *testing.T) {
 }
 
 func TestBrandInShops(t *testing.T) {
-	b, _ := FindBrand("Waitrose")
+	b, _ := FindBrand(DefaultBrands(), "Waitrose")
 	if !b.In(models.Facilities{ForecourtShops: []string{"Little Waitrose & Partners"}}) {
 		t.Error("brands in forecourt shops should count")
 	}
@@ -54,7 +54,7 @@ func TestBrandInShops(t *testing.T) {
 
 func TestBrandNamesAreUnique(t *testing.T) {
 	seen := map[string]bool{}
-	for _, b := range Brands {
+	for _, b := range DefaultBrands() {
 		if seen[b.Name] {
 			t.Errorf("%q listed twice", b.Name)
 		}
@@ -73,25 +73,40 @@ func TestFilterBrands(t *testing.T) {
 		svc("none", 0, models.Facilities{}),
 	}
 	tests := []struct {
-		brands []string
+		brands []Brand
 		want   []string
 	}{
 		{nil, []string{"starbucks", "leon", "costa", "none"}},
-		{[]string{"Starbucks", "LEON"}, []string{"starbucks", "leon"}}, // any of them
-		{[]string{"Greggs"}, []string{"leon"}},
-		{[]string{"Not A Brand"}, nil},
+		{pick(t, "Starbucks", "LEON"), []string{"starbucks", "leon"}}, // any of them
+		{pick(t, "Greggs"), []string{"leon"}},
+		{[]Brand{brand("Food", "Nobody Sells This")}, nil},
 	}
 	for _, tt := range tests {
 		if got := slugs(Filter(services, Preferences{Brands: tt.brands})); !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("brands %q: got %v, want %v", tt.brands, got, tt.want)
+			t.Errorf("brands %v: got %v, want %v", tt.brands, got, tt.want)
 		}
 	}
 }
 
 func TestRankReasonsIncludeBrands(t *testing.T) {
 	s := svc("s", 4, models.Facilities{CateringBrands: []string{"LEON", "Starbucks Drive Thru", "Greggs"}})
-	got := Rank([]RouteService{s}, Preferences{Brands: []string{"Starbucks", "LEON", "Costa"}})[0].Reasons
+	got := Rank([]RouteService{s}, Preferences{Brands: pick(t, "Starbucks", "LEON", "Costa")})[0].Reasons
 	if want := []string{"Starbucks", "LEON", "Rated 4.0"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("reasons = %q, want %q", got, want)
 	}
+}
+
+// pick looks brands up by name in DefaultBrands, failing the test on a name
+// that isn't there.
+func pick(t *testing.T, names ...string) []Brand {
+	t.Helper()
+	var out []Brand
+	for _, n := range names {
+		b, ok := FindBrand(DefaultBrands(), n)
+		if !ok {
+			t.Fatalf("no brand %q", n)
+		}
+		out = append(out, b)
+	}
+	return out
 }
