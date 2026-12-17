@@ -463,3 +463,24 @@ func TestSearchUsesCache(t *testing.T) {
 		t.Errorf("%d upstream requests, want 2 (one per distinct query; repeats from cache)", n.Load())
 	}
 }
+
+func TestFresh(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name string
+		n    int
+		age  time.Duration
+		want bool
+	}{
+		{"recent hit", 3, time.Hour, true},
+		{"month-old hit", 3, 31 * 24 * time.Hour, false},
+		{"recent miss", 0, time.Hour, true},
+		{"day-old miss", 0, 25 * time.Hour, false},
+		{"week-old hit", 1, 7 * 24 * time.Hour, true},
+	}
+	for _, tt := range tests {
+		if got := fresh(tt.n, now.Add(-tt.age), now); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

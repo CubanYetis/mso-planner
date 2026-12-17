@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"net/url"
 	"os"
 	"reflect"
@@ -239,7 +240,7 @@ func TestPlaceSearchCache(t *testing.T) {
 	ctx := testContext(t)
 	key := fmt.Sprintf("test place query %d", time.Now().UnixNano())
 
-	if _, ok, err := p.GetPlaceSearch(ctx, key); err != nil || ok {
+	if _, _, ok, err := p.GetPlaceSearch(ctx, key); err != nil || ok {
 		t.Fatalf("miss: ok=%v err=%v, want ok=false err=nil", ok, err)
 	}
 
@@ -247,9 +248,12 @@ func TestPlaceSearchCache(t *testing.T) {
 	if err := p.PutPlaceSearch(ctx, key, []byte(want)); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := p.GetPlaceSearch(ctx, key)
+	got, fetchedAt, ok, err := p.GetPlaceSearch(ctx, key)
 	if err != nil || !ok {
 		t.Fatalf("hit: ok=%v err=%v, want ok=true err=nil", ok, err)
+	}
+	if age := time.Since(fetchedAt); age < -time.Minute || age > time.Minute {
+		t.Errorf("fetchedAt = %v, want about now", fetchedAt)
 	}
 	// JSONB reorders keys and respaces, so compare meaning, not text.
 	var gotV, wantV any
@@ -266,7 +270,7 @@ func TestPlaceSearchCache(t *testing.T) {
 	if err := p.PutPlaceSearch(ctx, key, []byte(`[]`)); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := p.GetPlaceSearch(ctx, key); string(got) != `[]` {
+	if got, _, _, _ := p.GetPlaceSearch(ctx, key); string(got) != `[]` {
 		t.Errorf("overwrite: got %s, want []", got)
 	}
 }
@@ -510,4 +514,49 @@ func listSlugs(t *testing.T, p *Pool, opts ListServicesOptions) []string {
 		slugs = append(slugs, s.Slug)
 	}
 	return slugs
+}
+
+func TestPrunePlaceSearch(t *testing.T) {
+	ctx := testContext(t)
+	// Own schema: pruning deletes by age across the whole table.
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := []struct {
+		query  string
+		places string
+		age    time.Duration
+	}{
+		{"new hit", `[{"label":"x"}]`, time.Hour},
+		{"old hit", `[{"label":"x"}]`, 40 * 24 * time.Hour},
+		{"new miss", `[]`, time.Hour},
+		{"old miss", `[]`, 2 * 24 * time.Hour},
+	}
+	for _, r := range rows {
+		if _, err := p.pool.Exec(ctx, `INSERT INTO place_search_cache (query, places, fetched_at) VALUES ($1, $2, NOW() - make_interval(secs => $3))`,
+			r.query, r.places, r.age.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.PrunePlaceSearch(ctx, 30*24*time.Hour, 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	rs, err := p.pool.Query(ctx, `SELECT query FROM place_search_cache ORDER BY query`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err = pgx.CollectRows(rs, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"new hit", "new miss"}; !reflect.DeepEqual(left, want) {
+		t.Errorf("left %q, want %q", left, want)
+	}
 }

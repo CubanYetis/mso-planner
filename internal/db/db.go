@@ -332,18 +332,31 @@ func (p *Pool) GetGeocode(ctx context.Context, query string) (lat, lon float64, 
 
 // PutGeocode stores a geocoding result, replacing any existing entry.
 // GetPlaceSearch returns the cached places (as the JSON PutPlaceSearch was
-// given) for a normalised query. ok is false on a miss.
-func (p *Pool) GetPlaceSearch(ctx context.Context, query string) (places []byte, ok bool, err error) {
+// given) for a normalised query, and when they were fetched, so the caller
+// can decide whether they're still fresh. ok is false on a miss.
+func (p *Pool) GetPlaceSearch(ctx context.Context, query string) (places []byte, fetchedAt time.Time, ok bool, err error) {
 	err = p.pool.QueryRow(ctx,
-		`SELECT places FROM place_search_cache WHERE query = $1`, query,
-	).Scan(&places)
+		`SELECT places, fetched_at FROM place_search_cache WHERE query = $1`, query,
+	).Scan(&places, &fetchedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, time.Time{}, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, time.Time{}, false, err
 	}
-	return places, true, nil
+	return places, fetchedAt, true, nil
+}
+
+// PrunePlaceSearch deletes searches that found nothing and are older than
+// missTTL, and all others older than hitTTL. Anyone can search, so without
+// this the table would grow with every distinct query forever.
+func (p *Pool) PrunePlaceSearch(ctx context.Context, hitTTL, missTTL time.Duration) error {
+	_, err := p.pool.Exec(ctx, `
+		DELETE FROM place_search_cache
+		WHERE fetched_at < NOW() - make_interval(secs => $1)
+		   OR (places = '[]'::jsonb AND fetched_at < NOW() - make_interval(secs => $2))
+	`, hitTTL.Seconds(), missTTL.Seconds())
+	return err
 }
 
 // PutPlaceSearch caches places, a JSON array, for a normalised query. The

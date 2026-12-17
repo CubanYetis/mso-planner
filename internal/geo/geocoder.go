@@ -76,6 +76,14 @@ type Place struct {
 // maxPlaces is how many candidates Search returns. Nominatim is asked for
 // more, as it often returns the same place several times (a park and the
 // roads through it, a city and its boundary).
+// How long cached place searches are trusted. A search that found nothing
+// is retried after a day, in case the place has since been mapped (or the
+// geocoder replaced); one that found places is kept for a month.
+const (
+	placeSearchHitTTL  = 30 * 24 * time.Hour
+	placeSearchMissTTL = 24 * time.Hour
+)
+
 const (
 	maxPlaces        = 5
 	placesToAskFor   = 10
@@ -128,9 +136,9 @@ func (g *Geocoder) Search(ctx context.Context, query string) ([]Place, error) {
 	}
 
 	if g.cache != nil {
-		if b, ok, err := g.cache.GetPlaceSearch(ctx, key); err == nil && ok {
+		if b, fetchedAt, ok, err := g.cache.GetPlaceSearch(ctx, key); err == nil && ok {
 			var places []Place
-			if err := json.Unmarshal(b, &places); err == nil {
+			if err := json.Unmarshal(b, &places); err == nil && fresh(len(places), fetchedAt, time.Now()) {
 				if len(places) == 0 {
 					return nil, ErrNoResults
 				}
@@ -155,11 +163,22 @@ func (g *Geocoder) Search(ctx context.Context, query string) ([]Place, error) {
 		if b, err := json.Marshal(places); err == nil {
 			_ = g.cache.PutPlaceSearch(ctx, key, b)
 		}
+		_ = g.cache.PrunePlaceSearch(ctx, placeSearchHitTTL, placeSearchMissTTL)
 	}
 	if len(places) == 0 {
 		return nil, ErrNoResults
 	}
 	return places, nil
+}
+
+// fresh reports whether a cached search with n places, fetched at
+// fetchedAt, can still be used at now.
+func fresh(n int, fetchedAt, now time.Time) bool {
+	ttl := placeSearchHitTTL
+	if n == 0 {
+		ttl = placeSearchMissTTL
+	}
+	return now.Sub(fetchedAt) < ttl
 }
 
 // toPlaces labels results and drops repeats, keeping at most maxPlaces.
