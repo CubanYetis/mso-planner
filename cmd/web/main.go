@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,7 +28,11 @@ const (
 	readTimeout       = 15 * time.Second
 	// Planning a route makes two sequential geocode calls plus one routing
 	// call, each with its own ~12s upstream timeout, so this needs headroom.
-	writeTimeout    = 40 * time.Second
+	writeTimeout = 40 * time.Second
+	// requestTimeout bounds everything one page load does (database,
+	// geocoding, routing). It's under writeTimeout so the handler gives up
+	// and can say so before the server cuts the connection.
+	requestTimeout  = 35 * time.Second
 	idleTimeout     = 2 * time.Minute
 	shutdownTimeout = 10 * time.Second
 )
@@ -96,6 +101,7 @@ type pageData struct {
 	Filters       searchFilters
 	OptionsSet    []string // options changed from their defaults, for the Options heading
 	OperatorOpts  []option
+	DefaultLimit  int // so the template can tell whether Limit was set
 	BrandGroups   []brandGroup
 	Brands        []string // chosen brands, for the dropdown's heading
 	PrefControls  []prefControl
@@ -220,7 +226,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) {
 		filters := parseFilters(r)
 		prefs := parsePreferences(r.URL.Query())
-		ctx := r.Context()
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
 
 		var route routeData
 		var routeError string
@@ -291,6 +298,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			Filters:       filters,
 			OptionsSet:    optionsSet(prefs, filters),
 			OperatorOpts:  operatorOptions(operators, filters.Operators),
+			DefaultLimit:  defaultLimit,
 			BrandGroups:   brandGroups(prefs.Brands),
 			Brands:        prefs.Brands,
 			PrefControls:  prefControls(prefs),
@@ -511,7 +519,9 @@ func parsePick(v, typed string) (geo.Place, bool) {
 	}
 	lat, err1 := strconv.ParseFloat(parts[0], 64)
 	lon, err2 := strconv.ParseFloat(parts[1], 64)
-	if err1 != nil || err2 != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+	// ParseFloat accepts "NaN", which every range check below lets through.
+	if err1 != nil || err2 != nil || math.IsNaN(lat) || math.IsNaN(lon) ||
+		lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 		return geo.Place{}, false
 	}
 	return geo.Place{Label: parts[2], Lat: lat, Lon: lon}, true

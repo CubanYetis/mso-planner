@@ -116,6 +116,10 @@
       </div>
       {{with .Filters.StartPick}}<input type="hidden" name="start_pick" value="{{.}}">{{end}}
       {{with .Filters.EndPick}}<input type="hidden" name="end_pick" value="{{.}}">{{end}}
+      {{/* No visible controls for these any more, but a link may set them;
+           carry them so the next search keeps them. */}}
+      {{with .Filters.Road}}<input type="hidden" name="road" value="{{.}}">{{end}}
+      {{if ne .Filters.Limit .DefaultLimit}}<input type="hidden" name="limit" value="{{.Filters.Limit}}">{{end}}
 
       <details class="options">
         <summary>Options{{if .OptionsSet}}: <strong>{{join .OptionsSet ", "}}</strong>{{end}}</summary>

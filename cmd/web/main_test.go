@@ -398,7 +398,7 @@ func TestPickRoundTrip(t *testing.T) {
 }
 
 func TestParsePickRejectsJunk(t *testing.T) {
-	for _, v := range []string{"", "52,-1", "x,-1,Here", "52,y,Here", "91,-1,Here", "52,181,Here"} {
+	for _, v := range []string{"", "52,-1", "x,-1,Here", "52,y,Here", "91,-1,Here", "52,181,Here", "NaN,-1,Here", "52,NaN,Here", "Inf,-1,Here"} {
 		if _, ok := parsePick(v, "Here"); ok {
 			t.Errorf("parsePick(%q) accepted", v)
 		}
@@ -643,5 +643,33 @@ func TestOptionsOrder(t *testing.T) {
 			t.Errorf("%s is out of order", s)
 		}
 		last = i
+	}
+}
+
+// TestTemplateCarriesHiddenFilters checks road= and limit=, which have no
+// visible controls any more, survive the next search when a link set them,
+// and aren't added when it didn't.
+func TestTemplateCarriesHiddenFilters(t *testing.T) {
+	render := func(f searchFilters) string {
+		var buf bytes.Buffer
+		if err := templates.ExecuteTemplate(&buf, "index.html", pageData{Filters: f, DefaultLimit: defaultLimit}); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+
+	page := render(searchFilters{Road: "M1", Limit: 10})
+	q := url.Values{}
+	for _, m := range regexp.MustCompile(`<input type="hidden" name="(road|limit)" value="([^"]*)">`).FindAllStringSubmatch(page, -1) {
+		q.Set(m[1], m[2])
+	}
+	got := parseFilters(httptest.NewRequest("GET", "/?"+q.Encode(), nil))
+	if got.Road != "M1" || got.Limit != 10 {
+		t.Errorf("re-submits as road=%q limit=%d, want M1 and 10", got.Road, got.Limit)
+	}
+
+	page = render(searchFilters{Limit: defaultLimit})
+	if strings.Contains(page, `name="road"`) || strings.Contains(page, `name="limit"`) {
+		t.Error("hidden road/limit written when neither was set")
 	}
 }
