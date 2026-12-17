@@ -56,11 +56,11 @@ const defaultLimit = 200
 // searchFilters are the non-preference search fields: where from and to,
 // and the narrowing options for browsing without a route.
 type searchFilters struct {
-	Road     string
-	Operator string
-	Start    string
-	End      string
-	Limit    int
+	Road      string
+	Operators []string // any of these; see db.ListServicesOptions
+	Start     string
+	End       string
+	Limit     int
 
 	// StartPick and EndPick hold a place the traveller chose from the
 	// alternatives offered, as formatPick writes it; see parsePick.
@@ -92,6 +92,7 @@ func (r routeData) Time() time.Duration {
 type pageData struct {
 	Filters       searchFilters
 	OptionsSet    []string // options changed from their defaults, for the Options heading
+	OperatorOpts  []option
 	PrefControls  []prefControl
 	Detour        bool
 	StopEvery     time.Duration
@@ -251,10 +252,16 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 		// The limit applies to the final results (see selectServices), not to the
 		// candidates: limiting by name in SQL first would spend the slots on
 		// services that the route match or the preferences then drop.
+		operators, err := pool.Operators(ctx)
+		if err != nil {
+			renderTemplate(w, pageData{Error: fmt.Sprintf("could not load operators: %v", err)})
+			return
+		}
+
 		listed, err := pool.ListServices(ctx, db.ListServicesOptions{
-			Road:     filters.Road,
-			Roads:    route.Roads,
-			Operator: filters.Operator,
+			Road:      filters.Road,
+			Roads:     route.Roads,
+			Operators: filters.Operators,
 			// planner.Filter below is what decides; this only stops the SQL
 			// LIMIT being spent on services that would be filtered out anyway.
 			WithFuel: prefs.Fuel == planner.Require,
@@ -277,6 +284,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 		renderTemplate(w, pageData{
 			Filters:       filters,
 			OptionsSet:    optionsSet(prefs, filters),
+			OperatorOpts:  operatorOptions(operators, filters.Operators),
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
 			StopEvery:     prefs.StopEvery,
@@ -309,7 +317,7 @@ func parseFilters(r *http.Request) searchFilters {
 
 	return searchFilters{
 		Road:      strings.ToUpper(strings.TrimSpace(query.Get("road"))),
-		Operator:  strings.TrimSpace(query.Get("operator")),
+		Operators: nonEmpty(query["operator"]),
 		Start:     strings.TrimSpace(query.Get("start")),
 		StartPick: query.Get("start_pick"),
 		EndPick:   query.Get("end_pick"),
@@ -604,6 +612,40 @@ func selectServices(listed []models.ServiceArea, route routeData, prefs planner.
 	return rows, itinerary
 }
 
+// nonEmpty trims each value and drops the blank ones.
+func nonEmpty(values []string) []string {
+	var out []string
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// operatorOptions builds the operator checkboxes: every operator in the
+// database, ticked if selected. A selected name the database doesn't know
+// (from an old link, say) is added at the end, ticked, so it isn't silently
+// dropped from the next search.
+func operatorOptions(all, selected []string) []option {
+	isSelected := map[string]bool{}
+	for _, s := range selected {
+		isSelected[strings.ToLower(s)] = true
+	}
+	var opts []option
+	known := map[string]bool{}
+	for _, name := range all {
+		known[strings.ToLower(name)] = true
+		opts = append(opts, option{Value: name, Label: name, Selected: isSelected[strings.ToLower(name)]})
+	}
+	for _, s := range selected {
+		if !known[strings.ToLower(s)] {
+			opts = append(opts, option{Value: s, Label: s, Selected: true})
+		}
+	}
+	return opts
+}
+
 // optionsSet describes, briefly, each option that differs from its
 // default, so the collapsed Options heading shows what's in effect.
 func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
@@ -622,8 +664,8 @@ func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
 	if filters.Road != "" {
 		out = append(out, "road "+filters.Road)
 	}
-	if filters.Operator != "" {
-		out = append(out, "operator "+filters.Operator)
+	if len(filters.Operators) > 0 {
+		out = append(out, "operator "+strings.Join(filters.Operators, " or "))
 	}
 	if filters.Limit != defaultLimit {
 		out = append(out, fmt.Sprintf("limit %d", filters.Limit))

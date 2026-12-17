@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"html"
 	"io"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -321,8 +323,8 @@ func TestOptionsSet(t *testing.T) {
 		t.Errorf("defaults: got %q, want nothing", got)
 	}
 	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true}
-	filters := searchFilters{Road: "M1", Operator: "Moto", Limit: 50}
-	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "operator Moto", "limit 50"}
+	filters := searchFilters{Road: "M1", Operators: []string{"Moto", "Roadchef"}, Limit: 50}
+	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "operator Moto or Roadchef", "limit 50"}
 	if got := optionsSet(prefs, filters); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -471,5 +473,59 @@ func TestTemplateShowsPlacesAndAlternatives(t *testing.T) {
 	}
 	if strings.Count(page, "Not this?") != 1 {
 		t.Errorf("want exactly one 'Not this?' (only To has alternatives)")
+	}
+}
+
+func TestParseFiltersOperators(t *testing.T) {
+	r := httptest.NewRequest("GET", "/?operator=Moto&operator=+Roadchef+&operator=", nil)
+	if got, want := parseFilters(r).Operators, []string{"Moto", "Roadchef"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := parseFilters(httptest.NewRequest("GET", "/", nil)).Operators; got != nil {
+		t.Errorf("no operator: got %q, want nil", got)
+	}
+}
+
+func TestOperatorOptions(t *testing.T) {
+	got := operatorOptions([]string{"Moto", "Roadchef", "Welcome Break"}, []string{"roadchef", "Old Name"})
+	want := []option{
+		{Value: "Moto", Label: "Moto"},
+		{Value: "Roadchef", Label: "Roadchef", Selected: true}, // case-insensitive
+		{Value: "Welcome Break", Label: "Welcome Break"},
+		{Value: "Old Name", Label: "Old Name", Selected: true}, // unknown, kept
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestTemplateKeepsOperators checks the ticked operators re-submit as the
+// same filter, and that the Road box is gone.
+func TestTemplateKeepsOperators(t *testing.T) {
+	selected := []string{"Moto", "Welcome Break"}
+	data := pageData{
+		Filters:      searchFilters{Operators: selected},
+		OperatorOpts: operatorOptions([]string{"Moto", "Roadchef", "Welcome Break"}, selected),
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+
+	ticked := regexp.MustCompile(`<input type="checkbox" name="operator" value="([^"]+)" checked>`)
+	q := url.Values{}
+	for _, m := range ticked.FindAllStringSubmatch(page, -1) {
+		q.Add("operator", html.UnescapeString(m[1]))
+	}
+	r := httptest.NewRequest("GET", "/?"+q.Encode(), nil)
+	if got := parseFilters(r).Operators; !reflect.DeepEqual(got, selected) {
+		t.Errorf("form re-submits operators %q, want %q", got, selected)
+	}
+	if !strings.Contains(page, "<summary>Moto, Welcome Break</summary>") {
+		t.Error("dropdown heading doesn't list the chosen operators")
+	}
+	if strings.Contains(page, `name="road"`) {
+		t.Error("the Road box should be gone")
 	}
 }

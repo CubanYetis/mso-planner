@@ -423,3 +423,73 @@ func freshSchemaDSN(t *testing.T) string {
 	u.RawQuery = q.Encode()
 	return u.String()
 }
+
+// TestOperators checks operator names are split on '&', trimmed, de-duplicated
+// and sorted, and that filtering matches any name, case-insensitively.
+func TestOperators(t *testing.T) {
+	ctx := testContext(t)
+	// Own schema, so the operator list holds only these rows.
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for slug, operator := range map[string]any{
+		"plain":      "Moto",
+		"pair":       "Roadchef  & BP Express",
+		"other-pair": "Moto  & Asda Express",
+		"blank":      "",
+		"null":       nil,
+	} {
+		var id int64
+		if err := p.pool.QueryRow(ctx, `
+			INSERT INTO service_areas (slug, name, mso_url, road, direction, operator)
+			VALUES ($1, $1, 'https://example.com/'||$1, 'M1', 'both', $2) RETURNING id
+		`, slug, operator).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		// ListServices only returns services with facilities, as scraped ones all have.
+		if _, err := p.pool.Exec(ctx, `INSERT INTO facilities (service_area_id) VALUES ($1)`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO service_roads (service_area_id, road) VALUES ($1, 'M1')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := p.Operators(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Asda Express", "BP Express", "Moto", "Roadchef"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Operators = %q, want %q", got, want)
+	}
+
+	tests := []struct {
+		operators []string
+		want      []string
+	}{
+		{nil, []string{"blank", "null", "other-pair", "pair", "plain"}},
+		{[]string{"Moto"}, []string{"other-pair", "plain"}},
+		{[]string{"bp express"}, []string{"pair"}},
+		{[]string{"Roadchef", "Asda Express"}, []string{"other-pair", "pair"}},
+		{[]string{"BP"}, nil}, // whole names only: BP isn't BP Express
+	}
+	for _, tt := range tests {
+		services, err := p.ListServices(ctx, ListServicesOptions{Operators: tt.operators})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var slugs []string
+		for _, s := range services {
+			slugs = append(slugs, s.Slug)
+		}
+		if !reflect.DeepEqual(slugs, tt.want) {
+			t.Errorf("Operators %q: got %q, want %q", tt.operators, slugs, tt.want)
+		}
+	}
+}

@@ -427,12 +427,32 @@ func (p *Pool) QueryByRoad(ctx context.Context, road string) ([]models.ServiceAr
 // ListServicesOptions are the optional filters for ListServices. Zero values
 // mean "no filter"; Limit defaults to 200 and is capped at 1000.
 type ListServicesOptions struct {
-	Road     string
-	Roads    []string
-	Operator string
-	WithFuel bool
-	WithEV   bool
-	Limit    int
+	Road      string
+	Roads     []string
+	Operators []string // any of these, matched as operatorNames does
+	WithFuel  bool
+	WithEV    bool
+	Limit     int
+}
+
+// operatorNames is SQL that splits a service's operator field into its
+// separate names. MSO often lists two, the site operator then a forecourt
+// or partner, as "Roadchef  & BP Express"; each name is trimmed. Listing
+// operators and filtering by them both use this, so they always agree.
+const operatorNames = `SELECT btrim(name) AS name FROM unnest(string_to_array(sa.operator, '&')) AS name`
+
+// Operators lists every operator name across all services (see
+// operatorNames), sorted, for the operator filter.
+func (p *Pool) Operators(ctx context.Context) ([]string, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT DISTINCT n.name
+		FROM service_areas sa, LATERAL (`+operatorNames+`) n
+		WHERE n.name <> ''
+		ORDER BY n.name`)
+	if err != nil {
+		return nil, fmt.Errorf("listing operators: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // ListServices returns services matching opts, ordered by name. A service
@@ -474,9 +494,13 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 		args = append(args, strings.ToUpper(opts.Road))
 		clauses = append(clauses, fmt.Sprintf("sr.road = $%d", len(args)))
 	}
-	if opts.Operator != "" {
-		args = append(args, "%"+opts.Operator+"%")
-		clauses = append(clauses, fmt.Sprintf("sa.operator ILIKE $%d", len(args)))
+	if len(opts.Operators) > 0 {
+		var lower []string
+		for _, o := range opts.Operators {
+			lower = append(lower, strings.ToLower(strings.TrimSpace(o)))
+		}
+		args = append(args, lower)
+		clauses = append(clauses, fmt.Sprintf("EXISTS (SELECT 1 FROM (%s) n WHERE lower(n.name) = ANY($%d))", operatorNames, len(args)))
 	}
 
 	if opts.Limit <= 0 {
