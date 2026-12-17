@@ -172,6 +172,15 @@ CREATE TABLE IF NOT EXISTS geocode_cache (
     longitude   DOUBLE PRECISION NOT NULL,
     fetched_at  TIMESTAMPTZ      NOT NULL DEFAULT NOW()
 );`,
+	`-- Place searches from the web UI: every candidate Nominatim offered for a
+-- query, as JSON, so the user can be shown the alternatives. Separate from
+-- geocode_cache, which holds one answer per query for the scraper. query is
+-- normalised the same way.
+CREATE TABLE IF NOT EXISTS place_search_cache (
+    query       TEXT        PRIMARY KEY,
+    places      JSONB       NOT NULL,
+    fetched_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_road     ON service_areas(road);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_operator ON service_areas(operator);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_rating   ON service_areas(mso_rating);`,
@@ -322,6 +331,47 @@ func (p *Pool) GetGeocode(ctx context.Context, query string) (lat, lon float64, 
 }
 
 // PutGeocode stores a geocoding result, replacing any existing entry.
+// GetPlaceSearch returns the cached places (as the JSON PutPlaceSearch was
+// given) for a normalised query, and when they were fetched, so the caller
+// can decide whether they're still fresh. ok is false on a miss.
+func (p *Pool) GetPlaceSearch(ctx context.Context, query string) (places []byte, fetchedAt time.Time, ok bool, err error) {
+	err = p.pool.QueryRow(ctx,
+		`SELECT places, fetched_at FROM place_search_cache WHERE query = $1`, query,
+	).Scan(&places, &fetchedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, false, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	return places, fetchedAt, true, nil
+}
+
+// PrunePlaceSearch deletes searches that found nothing and are older than
+// missTTL, and all others older than hitTTL. Anyone can search, so without
+// this the table would grow with every distinct query forever.
+func (p *Pool) PrunePlaceSearch(ctx context.Context, hitTTL, missTTL time.Duration) error {
+	_, err := p.pool.Exec(ctx, `
+		DELETE FROM place_search_cache
+		WHERE fetched_at < NOW() - make_interval(secs => $1)
+		   OR (places = '[]'::jsonb AND fetched_at < NOW() - make_interval(secs => $2))
+	`, hitTTL.Seconds(), missTTL.Seconds())
+	return err
+}
+
+// PutPlaceSearch caches places, a JSON array, for a normalised query. The
+// geo package owns the JSON's shape; this package only stores it.
+func (p *Pool) PutPlaceSearch(ctx context.Context, query string, places []byte) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO place_search_cache (query, places, fetched_at)
+		VALUES ($1, $2, NOW())
+		ON CONFLICT (query) DO UPDATE SET
+			places     = EXCLUDED.places,
+			fetched_at = NOW()
+	`, query, places)
+	return err
+}
+
 func (p *Pool) PutGeocode(ctx context.Context, query string, lat, lon float64) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO geocode_cache (query, latitude, longitude, fetched_at)
@@ -390,12 +440,35 @@ func (p *Pool) QueryByRoad(ctx context.Context, road string) ([]models.ServiceAr
 // ListServicesOptions are the optional filters for ListServices. Zero values
 // mean "no filter"; Limit defaults to 200 and is capped at 1000.
 type ListServicesOptions struct {
-	Road     string
-	Roads    []string
-	Operator string
-	WithFuel bool
-	WithEV   bool
-	Limit    int
+	Road      string
+	Roads     []string
+	Operators []string // matched as operatorNames does
+	// AvoidOperators drops services run by any of Operators, instead of
+	// keeping only those. Services with no operator are never dropped.
+	AvoidOperators bool
+	WithFuel       bool
+	WithEV         bool
+	Limit          int
+}
+
+// operatorNames is SQL that splits a service's operator field into its
+// separate names. MSO often lists two, the site operator then a forecourt
+// or partner, as "Roadchef  & BP Express"; each name is trimmed. Listing
+// operators and filtering by them both use this, so they always agree.
+const operatorNames = `SELECT btrim(name) AS name FROM unnest(string_to_array(sa.operator, '&')) AS name`
+
+// Operators lists every operator name across all services (see
+// operatorNames), sorted, for the operator filter.
+func (p *Pool) Operators(ctx context.Context) ([]string, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT DISTINCT n.name
+		FROM service_areas sa, LATERAL (`+operatorNames+`) n
+		WHERE n.name <> ''
+		ORDER BY n.name`)
+	if err != nil {
+		return nil, fmt.Errorf("listing operators: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // ListServices returns services matching opts, ordered by name. A service
@@ -437,9 +510,17 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 		args = append(args, strings.ToUpper(opts.Road))
 		clauses = append(clauses, fmt.Sprintf("sr.road = $%d", len(args)))
 	}
-	if opts.Operator != "" {
-		args = append(args, "%"+opts.Operator+"%")
-		clauses = append(clauses, fmt.Sprintf("sa.operator ILIKE $%d", len(args)))
+	if len(opts.Operators) > 0 {
+		var lower []string
+		for _, o := range opts.Operators {
+			lower = append(lower, strings.ToLower(strings.TrimSpace(o)))
+		}
+		args = append(args, lower)
+		match := fmt.Sprintf("EXISTS (SELECT 1 FROM (%s) n WHERE lower(n.name) = ANY($%d))", operatorNames, len(args))
+		if opts.AvoidOperators {
+			match = "NOT " + match
+		}
+		clauses = append(clauses, match)
 	}
 
 	if opts.Limit <= 0 {

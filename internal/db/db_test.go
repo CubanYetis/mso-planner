@@ -2,9 +2,12 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -232,6 +235,46 @@ func TestListServicesHalfNullCoordinates(t *testing.T) {
 // TestMigrateCreatesGeocodeCache is a regression test for the backfill
 // command, which geocodes through the cache and so needs Migrate to have run
 // even against a database that predates the table.
+func TestPlaceSearchCache(t *testing.T) {
+	p := testPool(t)
+	ctx := testContext(t)
+	key := fmt.Sprintf("test place query %d", time.Now().UnixNano())
+
+	if _, _, ok, err := p.GetPlaceSearch(ctx, key); err != nil || ok {
+		t.Fatalf("miss: ok=%v err=%v, want ok=false err=nil", ok, err)
+	}
+
+	want := `[{"label": "Somewhere, Shire", "lat": 52.5, "lon": -1.25}]`
+	if err := p.PutPlaceSearch(ctx, key, []byte(want)); err != nil {
+		t.Fatal(err)
+	}
+	got, fetchedAt, ok, err := p.GetPlaceSearch(ctx, key)
+	if err != nil || !ok {
+		t.Fatalf("hit: ok=%v err=%v, want ok=true err=nil", ok, err)
+	}
+	if age := time.Since(fetchedAt); age < -time.Minute || age > time.Minute {
+		t.Errorf("fetchedAt = %v, want about now", fetchedAt)
+	}
+	// JSONB reorders keys and respaces, so compare meaning, not text.
+	var gotV, wantV any
+	if err := json.Unmarshal(got, &gotV); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &wantV); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotV, wantV) {
+		t.Fatalf("hit: got %s, want %s", got, want)
+	}
+
+	if err := p.PutPlaceSearch(ctx, key, []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _, _ := p.GetPlaceSearch(ctx, key); string(got) != `[]` {
+		t.Errorf("overwrite: got %s, want []", got)
+	}
+}
+
 func TestMigrateCreatesGeocodeCache(t *testing.T) {
 	ctx := testContext(t)
 	// Own schema: dropping the table in the shared one would race other tests.
@@ -383,4 +426,137 @@ func freshSchemaDSN(t *testing.T) string {
 	q.Set("search_path", schemaName)
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// TestOperators checks operator names are split on '&', trimmed, de-duplicated
+// and sorted, and that filtering matches any name, case-insensitively.
+func TestOperators(t *testing.T) {
+	ctx := testContext(t)
+	// Own schema, so the operator list holds only these rows.
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for slug, operator := range map[string]any{
+		"plain":      "Moto",
+		"pair":       "Roadchef  & BP Express",
+		"other-pair": "Moto  & Asda Express",
+		"blank":      "",
+		"null":       nil,
+	} {
+		var id int64
+		if err := p.pool.QueryRow(ctx, `
+			INSERT INTO service_areas (slug, name, mso_url, road, direction, operator)
+			VALUES ($1, $1, 'https://example.com/'||$1, 'M1', 'both', $2) RETURNING id
+		`, slug, operator).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		// ListServices only returns services with facilities, as scraped ones all have.
+		if _, err := p.pool.Exec(ctx, `INSERT INTO facilities (service_area_id) VALUES ($1)`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO service_roads (service_area_id, road) VALUES ($1, 'M1')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := p.Operators(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Asda Express", "BP Express", "Moto", "Roadchef"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Operators = %q, want %q", got, want)
+	}
+
+	tests := []struct {
+		operators []string
+		want      []string
+	}{
+		{nil, []string{"blank", "null", "other-pair", "pair", "plain"}},
+		{[]string{"Moto"}, []string{"other-pair", "plain"}},
+		{[]string{"bp express"}, []string{"pair"}},
+		{[]string{"Roadchef", "Asda Express"}, []string{"other-pair", "pair"}},
+		{[]string{"BP"}, nil}, // whole names only: BP isn't BP Express
+	}
+	for _, tt := range tests {
+		if got := listSlugs(t, p, ListServicesOptions{Operators: tt.operators}); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("Operators %q: got %q, want %q", tt.operators, got, tt.want)
+		}
+	}
+
+	avoid := []struct {
+		operators []string
+		want      []string
+	}{
+		{[]string{"Moto"}, []string{"blank", "null", "pair"}}, // no operator is never avoided
+		{[]string{"BP Express", "Asda Express"}, []string{"blank", "null", "plain"}},
+	}
+	for _, tt := range avoid {
+		if got := listSlugs(t, p, ListServicesOptions{Operators: tt.operators, AvoidOperators: true}); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("avoiding %q: got %q, want %q", tt.operators, got, tt.want)
+		}
+	}
+}
+
+func listSlugs(t *testing.T, p *Pool, opts ListServicesOptions) []string {
+	t.Helper()
+	services, err := p.ListServices(testContext(t), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slugs []string
+	for _, s := range services {
+		slugs = append(slugs, s.Slug)
+	}
+	return slugs
+}
+
+func TestPrunePlaceSearch(t *testing.T) {
+	ctx := testContext(t)
+	// Own schema: pruning deletes by age across the whole table.
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := []struct {
+		query  string
+		places string
+		age    time.Duration
+	}{
+		{"new hit", `[{"label":"x"}]`, time.Hour},
+		{"old hit", `[{"label":"x"}]`, 40 * 24 * time.Hour},
+		{"new miss", `[]`, time.Hour},
+		{"old miss", `[]`, 2 * 24 * time.Hour},
+	}
+	for _, r := range rows {
+		if _, err := p.pool.Exec(ctx, `INSERT INTO place_search_cache (query, places, fetched_at) VALUES ($1, $2, NOW() - make_interval(secs => $3))`,
+			r.query, r.places, r.age.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.PrunePlaceSearch(ctx, 30*24*time.Hour, 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	rs, err := p.pool.Query(ctx, `SELECT query FROM place_search_cache ORDER BY query`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err = pgx.CollectRows(rs, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"new hit", "new miss"}; !reflect.DeepEqual(left, want) {
+		t.Errorf("left %q, want %q", left, want)
+	}
 }

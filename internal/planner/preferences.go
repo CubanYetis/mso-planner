@@ -22,6 +22,10 @@ type Preferences struct {
 	// Schedule. Zero means no schedule. The web form defaults it to 2 h, but
 	// the zero value stays "no preferences" here.
 	StopEvery time.Duration
+
+	// Brands, if any, are coffee or food chains (see DefaultBrands): only
+	// services with at least one of them are kept.
+	Brands []Brand
 }
 
 // Want is how much the traveller cares about one facility.

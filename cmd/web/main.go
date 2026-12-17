@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 	"embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,7 +28,11 @@ const (
 	readTimeout       = 15 * time.Second
 	// Planning a route makes two sequential geocode calls plus one routing
 	// call, each with its own ~12s upstream timeout, so this needs headroom.
-	writeTimeout    = 40 * time.Second
+	writeTimeout = 40 * time.Second
+	// requestTimeout bounds everything one page load does (database,
+	// geocoding, routing). It's under writeTimeout so the handler gives up
+	// and can say so before the server cuts the connection.
+	requestTimeout  = 35 * time.Second
 	idleTimeout     = 2 * time.Minute
 	shutdownTimeout = 10 * time.Second
 )
@@ -36,7 +40,7 @@ const (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-var templates = template.Must(template.New("dashboard").Funcs(template.FuncMap{
+var templates = template.Must(template.New("page").Funcs(template.FuncMap{
 	"join": strings.Join,
 	"yesno": func(v bool) string {
 		if v {
@@ -51,12 +55,25 @@ var templates = template.Must(template.New("dashboard").Funcs(template.FuncMap{
 // cap inside db.ListServices.
 const maxListLimit = 1000
 
-type dashboardFilters struct {
-	Road     string
-	Operator string
-	Start    string
-	End      string
-	Limit    int
+// defaultLimit is how many services the list shows unless asked otherwise.
+const defaultLimit = 200
+
+// searchFilters are the non-preference search fields: where from and to,
+// and the narrowing options for browsing without a route.
+type searchFilters struct {
+	Road      string
+	Operators []string // see db.ListServicesOptions
+	// AvoidOperators: skip services run by Operators, rather than keep
+	// only those. The default, as avoiding a chain is the usual reason.
+	AvoidOperators bool
+	Start          string
+	End            string
+	Limit          int
+
+	// StartPick and EndPick hold a place the traveller chose from the
+	// alternatives offered, as formatPick writes it; see parsePick.
+	StartPick string
+	EndPick   string
 }
 
 type routeData struct {
@@ -79,23 +96,30 @@ func (r routeData) Time() time.Duration {
 	return time.Duration(r.Duration * float64(time.Second))
 }
 
-type dashboardData struct {
-	Total           int
-	WithFuel        int
-	WithEV          int
-	Filters         dashboardFilters
-	PrefControls    []prefControl
-	Detour          bool
-	StopEvery       time.Duration
-	StopEveryOpts   []option
-	StopSlack       time.Duration // how far either side of a target a stop may be
-	Itinerary       []itineraryRow
-	StopNumbers     map[string]int // slug -> stop number, to mark table rows
-	Services        []planner.RouteService
-	Error           string
-	Route           routeData
-	RouteGeometryJS template.JS
-	RouteError      string
+// pageData is everything index.html renders.
+type pageData struct {
+	Filters       searchFilters
+	OptionsSet    []string // options changed from their defaults, for the Options heading
+	OperatorOpts  []option
+	DefaultLimit  int // so the template can tell whether Limit was set
+	BrandGroups   []brandGroup
+	Brands        []string // chosen brands, for the dropdown's heading
+	PrefControls  []prefControl
+	Detour        bool
+	StopEvery     time.Duration
+	StopEveryOpts []option
+	StopSlack     time.Duration // how far either side of a target a stop may be
+	Itinerary     []itineraryRow
+	Arrival       planner.Leg    // the final leg, to the destination
+	StopNumbers   map[string]int // slug -> stop number, to mark table rows
+	Services      []planner.RouteService
+	Error         string
+	Route         routeData
+	From, To      endpoint
+	FromAlts      []altLink // other places "From" could have meant
+	ToAlts        []altLink
+	MapPoints     []mapPoint
+	RouteError    string
 }
 
 // main configures the application dependencies and starts the HTTP server. It
@@ -134,7 +158,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", makeHandler(pool, geo.NewGeocoder(geoCfg, pool), geo.NewRouter(geoCfg)))
+	mux.HandleFunc("/", makeHandler(pool, geo.NewGeocoder(geoCfg, pool), geo.NewRouter(geoCfg), planner.DefaultBrands()))
 	mux.HandleFunc("/healthz", makeHealthzHandler(pool))
 	mux.HandleFunc("/favicon.ico", http.NotFound)
 
@@ -153,7 +177,7 @@ func main() {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		logger.Info("dashboard listening", "addr", addr)
+		logger.Info("listening", "addr", addr)
 		serveErr <- srv.ListenAndServe()
 	}()
 
@@ -197,35 +221,62 @@ func makeHealthzHandler(p pinger) http.HandlerFunc {
 	}
 }
 
-// makeHandler builds the dashboard handler with its database and geo clients.
-func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFunc {
+// makeHandler builds the page handler with its database and geo clients.
+func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []planner.Brand) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		filters := parseFilters(r)
-		prefs := parsePreferences(r.URL.Query())
-		ctx := r.Context()
-
-		total, withFuel, withEV, err := pool.Stats(ctx)
-		if err != nil {
-			renderTemplate(w, dashboardData{Error: fmt.Sprintf("could not load stats: %v", err)})
-			return
-		}
+		prefs := parsePreferences(r.URL.Query(), brands)
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
 
 		var route routeData
 		var routeError string
+		var from, to endpoint
+		var fromAlts, toAlts []altLink
 		if filters.Start != "" && filters.End != "" {
-			route, err = planRoute(ctx, gc, rt, filters.Start, filters.End)
-			if err != nil {
-				routeError = fmt.Sprintf("route error: %v", err)
+			var fromErr, toErr error
+			from, fromErr = resolveEnd(ctx, gc, filters.Start, filters.StartPick)
+			to, toErr = resolveEnd(ctx, gc, filters.End, filters.EndPick)
+			switch {
+			case fromErr != nil || toErr != nil:
+				var msgs []string
+				if fromErr != nil {
+					msgs = append(msgs, "From: "+fromErr.Error())
+				}
+				if toErr != nil {
+					msgs = append(msgs, "To: "+toErr.Error())
+				}
+				routeError = strings.Join(msgs, ". ")
+			default:
+				// Show what was matched, and keep it on the next search.
+				// Done before routing, so that if the best match can't be
+				// routed to, the alternatives are still offered.
+				filters.Start, filters.StartPick = from.Place.Label, formatPick(from.Place)
+				filters.End, filters.EndPick = to.Place.Label, formatPick(to.Place)
+				fromAlts, toAlts = altLinks(r.URL.Query(), filters, from, to)
+
+				var err error
+				route, err = planRoute(ctx, rt, from.Place, to.Place)
+				if err != nil {
+					routeError = fmt.Sprintf("route error: %v", err)
+				}
 			}
 		}
 
 		// The limit applies to the final results (see selectServices), not to the
 		// candidates: limiting by name in SQL first would spend the slots on
 		// services that the route match or the preferences then drop.
+		operators, err := pool.Operators(ctx)
+		if err != nil {
+			renderTemplate(w, pageData{Error: fmt.Sprintf("could not load operators: %v", err)})
+			return
+		}
+
 		listed, err := pool.ListServices(ctx, db.ListServicesOptions{
-			Road:     filters.Road,
-			Roads:    route.Roads,
-			Operator: filters.Operator,
+			Road:           filters.Road,
+			Roads:          route.Roads,
+			Operators:      filters.Operators,
+			AvoidOperators: filters.AvoidOperators,
 			// planner.Filter below is what decides; this only stops the SQL
 			// LIMIT being spent on services that would be filtered out anyway.
 			WithFuel: prefs.Fuel == planner.Require,
@@ -233,57 +284,65 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			Limit:    maxListLimit,
 		})
 		if err != nil {
-			renderTemplate(w, dashboardData{Error: fmt.Sprintf("could not load services: %v", err)})
+			renderTemplate(w, pageData{Error: fmt.Sprintf("could not load services: %v", err)})
 			return
 		}
 
 		services, itinerary := selectServices(listed, route, prefs, filters.Limit)
-		rows, stopNumbers := numberStops(itinerary)
-
-		routeJSON := template.JS("null")
+		legs := planner.Legs(itinerary, route.Distance, route.Time())
+		rows, stopNumbers := numberStops(itinerary, legs)
+		var points []mapPoint
 		if len(route.Geometry) > 0 {
-			b, err := json.Marshal(route.Geometry)
-			if err == nil {
-				routeJSON = template.JS(b)
-			}
+			points = mapPoints(services, stopNumbers, itinerary)
 		}
 
-		renderTemplate(w, dashboardData{
-			Total:           total,
-			WithFuel:        withFuel,
-			WithEV:          withEV,
-			Filters:         filters,
-			PrefControls:    prefControls(prefs),
-			Detour:          prefs.Detour,
-			StopEvery:       prefs.StopEvery,
-			StopEveryOpts:   stopEveryOptions(prefs.StopEvery),
-			StopSlack:       planner.ScheduleSlack(prefs.StopEvery),
-			Itinerary:       rows,
-			StopNumbers:     stopNumbers,
-			Services:        services,
-			Route:           route,
-			RouteGeometryJS: routeJSON,
-			RouteError:      routeError,
+		renderTemplate(w, pageData{
+			Filters:       filters,
+			OptionsSet:    optionsSet(prefs, filters),
+			OperatorOpts:  operatorOptions(operators, filters.Operators),
+			DefaultLimit:  defaultLimit,
+			BrandGroups:   brandGroups(brands, prefs.Brands),
+			Brands:        brandNames(prefs.Brands),
+			PrefControls:  prefControls(prefs),
+			Detour:        prefs.Detour,
+			StopEvery:     prefs.StopEvery,
+			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
+			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
+			Itinerary:     rows,
+			Arrival:       legs[len(legs)-1],
+			StopNumbers:   stopNumbers,
+			Services:      services,
+			Route:         route,
+			From:          from,
+			To:            to,
+			FromAlts:      fromAlts,
+			ToAlts:        toAlts,
+			MapPoints:     points,
+			RouteError:    routeError,
 		})
 	}
 }
 
-// parseFilters reads the dashboard filters from the query string.
-func parseFilters(r *http.Request) dashboardFilters {
+// parseFilters reads the search filters from the query string.
+func parseFilters(r *http.Request) searchFilters {
 	query := r.URL.Query()
-	limit := 200
+	limit := defaultLimit
 	if v := query.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			limit = n
 		}
 	}
 
-	return dashboardFilters{
-		Road:     strings.ToUpper(strings.TrimSpace(query.Get("road"))),
-		Operator: strings.TrimSpace(query.Get("operator")),
-		Start:    strings.TrimSpace(query.Get("start")),
-		End:      strings.TrimSpace(query.Get("end")),
-		Limit:    limit,
+	return searchFilters{
+		Road:      strings.ToUpper(strings.TrimSpace(query.Get("road"))),
+		Operators: nonEmpty(query["operator"]),
+		// Anything but "only" avoids: that's the usual reason to pick one.
+		AvoidOperators: query.Get("operator_mode") != "only",
+		Start:          strings.TrimSpace(query.Get("start")),
+		StartPick:      query.Get("start_pick"),
+		EndPick:        query.Get("end_pick"),
+		End:            strings.TrimSpace(query.Get("end")),
+		Limit:          limit,
 	}
 }
 
@@ -307,11 +366,12 @@ func prefControls(p planner.Preferences) []prefControl {
 // "prefer" or "require" per facility, anything else meaning don't care.
 // "on" and "1" mean require, so links from when these were checkboxes still
 // work. detour is a checkbox, so "on" when ticked and absent otherwise.
-func parsePreferences(query url.Values) planner.Preferences {
+func parsePreferences(query url.Values, brands []planner.Brand) planner.Preferences {
 	return planner.Preferences{
 		Fuel:    parseWant(query.Get("fuel")),
 		EV:      parseWant(query.Get("ev")),
 		DogWalk: parseWant(query.Get("dog")),
+		Brands:  parseBrands(query["brand"], brands),
 		Detour:  query.Get("detour") == "on",
 
 		StopEvery: parseStopEvery(query.Get("every")),
@@ -368,21 +428,23 @@ func stopEveryOptions(current time.Duration) []option {
 	return opts
 }
 
-// itineraryRow is a planned stop with its number for display; gaps aren't
-// stops, so they get no number.
+// itineraryRow is a planned stop with its number and leg, for display;
+// gaps aren't stops, so they get no number.
 type itineraryRow struct {
 	planner.Stop
 	Number int
+	Leg    planner.Leg
 }
 
 // numberStops numbers the chosen stops 1, 2, 3... and maps each chosen
-// service's slug to its number, so the table can mark it.
-func numberStops(itinerary []planner.Stop) ([]itineraryRow, map[string]int) {
+// service's slug to its number, so the table can mark it. legs is
+// planner.Legs for the itinerary; each row gets its own.
+func numberStops(itinerary []planner.Stop, legs []planner.Leg) ([]itineraryRow, map[string]int) {
 	rows := make([]itineraryRow, len(itinerary))
 	numbers := map[string]int{}
 	n := 0
 	for i, st := range itinerary {
-		rows[i] = itineraryRow{Stop: st}
+		rows[i] = itineraryRow{Stop: st, Leg: legs[i]}
 		if !st.Gap {
 			n++
 			rows[i].Number = n
@@ -418,29 +480,103 @@ func parseWant(v string) planner.Want {
 	}
 }
 
-// planRoute geocodes the endpoints and requests a driving route between them.
-func planRoute(ctx context.Context, gc *geo.Geocoder, rt *geo.Router, start, end string) (routeData, error) {
-	startLat, startLon, err := gc.Geocode(ctx, start)
-	if err != nil {
-		return routeData{}, fmt.Errorf("could not geocode start location: %w", err)
-	}
-	endLat, endLon, err := gc.Geocode(ctx, end)
-	if err != nil {
-		return routeData{}, fmt.Errorf("could not geocode destination: %w", err)
-	}
+// endpoint is one end of the journey: what the traveller typed, the place
+// it was taken to mean, and the other places it might have meant.
+type endpoint struct {
+	Typed        string
+	Place        geo.Place
+	Alternatives []geo.Place // best first; none when the place was picked
+}
 
-	r, err := rt.Route(ctx, geo.Point{Lat: startLat, Lon: startLon}, geo.Point{Lat: endLat, Lon: endLon})
+// resolveEnd finds the place for one end of the journey. A pick (see
+// parsePick) that still matches the typed text is used as is; otherwise
+// the text is searched for, and the best match used.
+func resolveEnd(ctx context.Context, gc *geo.Geocoder, typed, pick string) (endpoint, error) {
+	if p, ok := parsePick(pick, typed); ok {
+		return endpoint{Typed: typed, Place: p}, nil
+	}
+	places, err := gc.Search(ctx, typed)
+	if errors.Is(err, geo.ErrNoResults) {
+		return endpoint{}, fmt.Errorf("couldn't find %q. Try just the place's name (\"Donington Park\" rather than \"Donington race circuit\"), a town, or a postcode", typed)
+	}
+	if err != nil {
+		return endpoint{}, fmt.Errorf("couldn't look up %q: %w", typed, err)
+	}
+	return endpoint{Typed: typed, Place: places[0], Alternatives: places[1:]}, nil
+}
+
+// formatPick writes a chosen place into a query parameter: "lat,lon,label".
+func formatPick(p geo.Place) string {
+	return fmt.Sprintf("%.6f,%.6f,%s", p.Lat, p.Lon, p.Label)
+}
+
+// parsePick reads a formatPick value back. It only counts while typed is
+// still the place's label: once the traveller edits the box, they mean
+// something new and it's searched for afresh. That keeps a choice across
+// searches without any JavaScript to clear it.
+func parsePick(v, typed string) (geo.Place, bool) {
+	parts := strings.SplitN(v, ",", 3)
+	if len(parts) != 3 || parts[2] != typed {
+		return geo.Place{}, false
+	}
+	lat, err1 := strconv.ParseFloat(parts[0], 64)
+	lon, err2 := strconv.ParseFloat(parts[1], 64)
+	// ParseFloat accepts "NaN", which every range check below lets through.
+	if err1 != nil || err2 != nil || math.IsNaN(lat) || math.IsNaN(lon) ||
+		lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return geo.Place{}, false
+	}
+	return geo.Place{Label: parts[2], Lat: lat, Lon: lon}, true
+}
+
+// altLink is a "did you mean" link: the same search, with one end swapped
+// for another candidate.
+type altLink struct {
+	Label string
+	URL   string
+}
+
+// altLinks builds the links for each end's alternatives. Each link keeps
+// every other parameter of the search, and pins both ends (the unchanged
+// one to what it already resolved to), so following it re-plans without
+// searching again.
+func altLinks(query url.Values, filters searchFilters, from, to endpoint) (fromAlts, toAlts []altLink) {
+	link := func(end string, p geo.Place) altLink {
+		q := url.Values{}
+		for k, v := range query {
+			q[k] = v
+		}
+		q.Set("start", filters.Start)
+		q.Set("start_pick", filters.StartPick)
+		q.Set("end", filters.End)
+		q.Set("end_pick", filters.EndPick)
+		q.Set(end, p.Label)
+		q.Set(end+"_pick", formatPick(p))
+		return altLink{Label: p.Label, URL: "/?" + q.Encode()}
+	}
+	for _, p := range from.Alternatives {
+		fromAlts = append(fromAlts, link("start", p))
+	}
+	for _, p := range to.Alternatives {
+		toAlts = append(toAlts, link("end", p))
+	}
+	return fromAlts, toAlts
+}
+
+// planRoute requests a driving route between two places.
+func planRoute(ctx context.Context, rt *geo.Router, from, to geo.Place) (routeData, error) {
+	r, err := rt.Route(ctx, geo.Point{Lat: from.Lat, Lon: from.Lon}, geo.Point{Lat: to.Lat, Lon: to.Lon})
 	if err != nil {
 		return routeData{}, err
 	}
 
 	return routeData{
-		Start:       start,
-		End:         end,
-		StartLat:    startLat,
-		StartLon:    startLon,
-		EndLat:      endLat,
-		EndLon:      endLon,
+		Start:       from.Label,
+		End:         to.Label,
+		StartLat:    from.Lat,
+		StartLon:    from.Lon,
+		EndLat:      to.Lat,
+		EndLon:      to.Lon,
 		Geometry:    r.Geometry,
 		Roads:       planner.ExtractRoadNames(r.Steps),
 		Distance:    r.Distance,
@@ -450,7 +586,7 @@ func planRoute(ctx context.Context, gc *geo.Geocoder, rt *geo.Router, start, end
 	}, nil
 }
 
-func renderTemplate(w http.ResponseWriter, data dashboardData) {
+func renderTemplate(w http.ResponseWriter, data pageData) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := templates.ExecuteTemplate(w, "index.html", data); err != nil {
 		http.Error(w, "template rendering failed", http.StatusInternalServerError)
@@ -497,6 +633,162 @@ func selectServices(listed []models.ServiceArea, route routeData, prefs planner.
 		}
 	}
 	return rows, itinerary
+}
+
+// parseBrands looks up the brand names it recognises in brands, each once,
+// in the order given; unknown names are dropped.
+func parseBrands(values []string, brands []planner.Brand) []planner.Brand {
+	var out []planner.Brand
+	seen := map[string]bool{}
+	for _, v := range values {
+		b, ok := planner.FindBrand(brands, strings.TrimSpace(v))
+		if ok && !seen[b.Name] {
+			seen[b.Name] = true
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// brandNames lists brands' names, for display.
+func brandNames(brands []planner.Brand) []string {
+	var out []string
+	for _, b := range brands {
+		out = append(out, b.Name)
+	}
+	return out
+}
+
+// brandGroup is one heading in the brand picker, with its brands.
+type brandGroup struct {
+	Name    string
+	Options []option
+}
+
+// brandGroups lays out brands under their group headings, in list order,
+// ticking those chosen.
+func brandGroups(brands, chosen []planner.Brand) []brandGroup {
+	isChosen := map[string]bool{}
+	for _, c := range chosen {
+		isChosen[c.Name] = true
+	}
+	var groups []brandGroup
+	for _, b := range brands {
+		if len(groups) == 0 || groups[len(groups)-1].Name != b.Group {
+			groups = append(groups, brandGroup{Name: b.Group})
+		}
+		g := &groups[len(groups)-1]
+		g.Options = append(g.Options, option{Value: b.Name, Label: b.Name, Selected: isChosen[b.Name]})
+	}
+	return groups
+}
+
+// nonEmpty trims each value and drops the blank ones.
+func nonEmpty(values []string) []string {
+	var out []string
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// operatorOptions builds the operator checkboxes: every operator in the
+// database, ticked if selected. A selected name the database doesn't know
+// (from an old link, say) is added at the end, ticked, so it isn't silently
+// dropped from the next search.
+func operatorOptions(all, selected []string) []option {
+	isSelected := map[string]bool{}
+	for _, s := range selected {
+		isSelected[strings.ToLower(s)] = true
+	}
+	var opts []option
+	known := map[string]bool{}
+	for _, name := range all {
+		known[strings.ToLower(name)] = true
+		opts = append(opts, option{Value: name, Label: name, Selected: isSelected[strings.ToLower(name)]})
+	}
+	for _, s := range selected {
+		if !known[strings.ToLower(s)] {
+			opts = append(opts, option{Value: s, Label: s, Selected: true})
+		}
+	}
+	return opts
+}
+
+// optionsSet describes, briefly, each option that differs from its
+// default, so the collapsed Options heading shows what's in effect.
+func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
+	var out []string
+	for _, c := range prefControls(prefs) {
+		switch c.Value {
+		case planner.Prefer:
+			out = append(out, c.Label+" nice to have")
+		case planner.Require:
+			out = append(out, c.Label+" must have")
+		}
+	}
+	if prefs.Detour {
+		out = append(out, "detours")
+	}
+	if filters.Road != "" {
+		out = append(out, "road "+filters.Road)
+	}
+	if len(prefs.Brands) > 0 {
+		out = append(out, strings.Join(brandNames(prefs.Brands), " or "))
+	}
+	if len(filters.Operators) > 0 {
+		verb := "only"
+		if filters.AvoidOperators {
+			verb = "avoid"
+		}
+		out = append(out, verb+" "+strings.Join(filters.Operators, " or "))
+	}
+	if filters.Limit != defaultLimit {
+		out = append(out, fmt.Sprintf("limit %d", filters.Limit))
+	}
+	return out
+}
+
+// mapPoint is one service marker for the map, built here so the template
+// can hand it to the page's script as JSON (html/template encodes Go values
+// in a <script> as JSON, escaping them safely).
+type mapPoint struct {
+	Lat   float64 `json:"lat"`
+	Lon   float64 `json:"lon"`
+	Name  string  `json:"name"`
+	URL   string  `json:"url"`
+	Label string  `json:"label"` // one line under the name in the popup
+	Stop  int     `json:"stop"`  // itinerary stop number; 0 if not a chosen stop
+}
+
+// mapPoints turns the route's services into map markers. Chosen stops are
+// labelled with their stop number and time; the rest with rank and how far
+// along the route they are. Only call it with a route: without one the
+// services have no place on it.
+func mapPoints(services []planner.RouteService, stopNumbers map[string]int, itinerary []planner.Stop) []mapPoint {
+	at := map[string]time.Duration{}
+	for _, st := range itinerary {
+		if !st.Gap {
+			at[st.Service.Slug] = st.At
+		}
+	}
+	var out []mapPoint
+	for _, s := range services {
+		p := mapPoint{Lat: s.Latitude, Lon: s.Longitude, Name: s.Name, URL: s.MSOURL, Stop: stopNumbers[s.Slug]}
+		detour := "on route"
+		if !s.OnRoute() {
+			detour = fmt.Sprintf("~%.1f km detour", s.DetourKM())
+		}
+		if p.Stop > 0 {
+			p.Label = fmt.Sprintf("Stop %d · %s · %.0f km · %s", p.Stop, formatHM(at[s.Slug]), s.AlongKM(), detour)
+		} else {
+			p.Label = fmt.Sprintf("Rank #%d · %.0f km · %s", s.Rank, s.AlongKM(), detour)
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // wrapServices lists services without route positions, for when no route

@@ -1,6 +1,8 @@
 package planner
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +113,53 @@ func TestSchedule(t *testing.T) {
 				if got[i] != tt.want[i] {
 					t.Fatalf("got %v, want %v", got, tt.want)
 				}
+			}
+		})
+	}
+}
+
+func TestLegs(t *testing.T) {
+	// On the test route 100 km is 1 h.
+	stop := func(km float64) Stop {
+		return Stop{At: time.Duration(km / 100 * float64(time.Hour)), Service: at("s", km, 1)}
+	}
+	gap := func(target time.Duration) Stop { return Stop{Target: target, At: target, Gap: true} }
+
+	// describe makes failures readable: "1h0m0s 100km 17%".
+	describe := func(legs []Leg) []string {
+		var out []string
+		for _, l := range legs {
+			out = append(out, fmt.Sprintf("%v %.0fkm %.0f%%", l.Time, l.KM(), l.Percent))
+		}
+		return out
+	}
+	tests := []struct {
+		name  string
+		stops []Stop
+		want  []string
+	}{
+		{"no stops: one leg, the whole drive", nil, []string{"6h0m0s 600km 100%"}},
+		{
+			"each stop from the one before",
+			[]Stop{stop(100), stop(300)},
+			[]string{"1h0m0s 100km 17%", "2h0m0s 200km 50%", "3h0m0s 300km 100%"},
+		},
+		{
+			"gaps measure from the last real stop, and don't start a leg",
+			[]Stop{stop(100), gap(3 * time.Hour), stop(420)},
+			[]string{"1h0m0s 100km 17%", "2h0m0s 200km 50%", "3h12m0s 320km 70%", "1h48m0s 180km 100%"},
+		},
+		{
+			"only gaps: everything from departure",
+			[]Stop{gap(2 * time.Hour)},
+			[]string{"2h0m0s 200km 33%", "6h0m0s 600km 100%"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := describe(Legs(tt.stops, testRouteMeters, testRouteTime))
+			if strings.Join(got, " | ") != strings.Join(tt.want, " | ") {
+				t.Errorf("got  %v\nwant %v", got, tt.want)
 			}
 		})
 	}

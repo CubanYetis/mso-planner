@@ -56,10 +56,39 @@ func NewGeocoder(cfg Config, cache *db.Pool) *Geocoder {
 	}
 }
 
+// nominatimResult is the part of a Nominatim jsonv2 result we use.
 type nominatimResult struct {
-	Lat string `json:"lat"`
-	Lon string `json:"lon"`
+	Lat         string            `json:"lat"`
+	Lon         string            `json:"lon"`
+	Name        string            `json:"name"`
+	DisplayName string            `json:"display_name"`
+	Address     map[string]string `json:"address"`
 }
+
+// Place is one candidate for a place search: a short label a person can
+// recognise, and where it is.
+type Place struct {
+	Label string  `json:"label"`
+	Lat   float64 `json:"lat"`
+	Lon   float64 `json:"lon"`
+}
+
+// maxPlaces is how many candidates Search returns. Nominatim is asked for
+// more, as it often returns the same place several times (a park and the
+// roads through it, a city and its boundary).
+// How long cached place searches are trusted. A search that found nothing
+// is retried after a day, in case the place has since been mapped (or the
+// geocoder replaced); one that found places is kept for a month.
+const (
+	placeSearchHitTTL  = 30 * 24 * time.Hour
+	placeSearchMissTTL = 24 * time.Hour
+)
+
+const (
+	maxPlaces        = 5
+	placesToAskFor   = 10
+	geocodeAskForOne = 1
+)
 
 // Geocode returns the latitude and longitude for query, from the cache if
 // possible. Cache failures are not fatal: they only cost an upstream request.
@@ -75,7 +104,11 @@ func (g *Geocoder) Geocode(ctx context.Context, query string) (lat, lon float64,
 		}
 	}
 
-	lat, lon, err = g.fetch(ctx, query)
+	results, err := g.fetch(ctx, query, geocodeAskForOne)
+	if err != nil {
+		return 0, 0, err
+	}
+	lat, lon, err = coords(results[0])
 	if err != nil {
 		return 0, 0, err
 	}
@@ -92,17 +125,149 @@ func cacheKey(query string) string {
 	return strings.ToLower(strings.Join(strings.Fields(query), " "))
 }
 
-// fetch retries rate-limited geocoding requests up to the configured limit.
-func (g *Geocoder) fetch(ctx context.Context, query string) (float64, float64, error) {
+// Search returns up to maxPlaces candidates for query, best first, each
+// with a short label; candidates with the same label are dropped, keeping
+// the first. It returns ErrNoResults when there are none. Results, including
+// none, are cached like Geocode's.
+func (g *Geocoder) Search(ctx context.Context, query string) ([]Place, error) {
+	key := cacheKey(query)
+	if key == "" {
+		return nil, ErrNoResults
+	}
+
+	if g.cache != nil {
+		if b, fetchedAt, ok, err := g.cache.GetPlaceSearch(ctx, key); err == nil && ok {
+			var places []Place
+			if err := json.Unmarshal(b, &places); err == nil && fresh(len(places), fetchedAt, time.Now()) {
+				if len(places) == 0 {
+					return nil, ErrNoResults
+				}
+				return places, nil
+			}
+		}
+	}
+
+	results, err := g.fetch(ctx, query, placesToAskFor)
+	if err != nil && !errors.Is(err, ErrNoResults) {
+		return nil, err
+	}
+	places, err := toPlaces(results)
+	if err != nil {
+		return nil, err
+	}
+
+	if g.cache != nil {
+		// Best effort, as in Geocode. An empty list is cached too, so a
+		// query that finds nothing doesn't go upstream every time it's
+		// retried.
+		if b, err := json.Marshal(places); err == nil {
+			_ = g.cache.PutPlaceSearch(ctx, key, b)
+		}
+		_ = g.cache.PrunePlaceSearch(ctx, placeSearchHitTTL, placeSearchMissTTL)
+	}
+	if len(places) == 0 {
+		return nil, ErrNoResults
+	}
+	return places, nil
+}
+
+// fresh reports whether a cached search with n places, fetched at
+// fetchedAt, can still be used at now.
+func fresh(n int, fetchedAt, now time.Time) bool {
+	ttl := placeSearchHitTTL
+	if n == 0 {
+		ttl = placeSearchMissTTL
+	}
+	return now.Sub(fetchedAt) < ttl
+}
+
+// toPlaces labels results and drops repeats, keeping at most maxPlaces.
+func toPlaces(results []nominatimResult) ([]Place, error) {
+	places := []Place{} // not nil: cached as [], meaning "searched, none found"
+	seen := map[string]bool{}
+	for _, r := range results {
+		lat, lon, err := coords(r)
+		if err != nil {
+			return nil, err
+		}
+		label := placeLabel(r)
+		if seen[label] {
+			continue
+		}
+		seen[label] = true
+		places = append(places, Place{Label: label, Lat: lat, Lon: lon})
+		if len(places) == maxPlaces {
+			break
+		}
+	}
+	return places, nil
+}
+
+// placeLabel makes a short label from a result: its name, the town or city
+// it's in, and its county, e.g. "Donington Park, Castle Donington,
+// Leicestershire". Nominatim's display_name has all of that but buried in
+// roads, districts and postcodes, too long to scan as a list.
+func placeLabel(r nominatimResult) string {
+	var parts []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		for _, p := range parts {
+			if p == s {
+				return
+			}
+		}
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+
+	name := r.Name
+	if name == "" {
+		// Addresses and some features have no name of their own.
+		name, _, _ = strings.Cut(r.DisplayName, ",")
+	}
+	add(name)
+	for _, k := range []string{"town", "city", "village", "suburb", "hamlet"} {
+		if v := r.Address[k]; v != "" && v != name {
+			add(v)
+			break
+		}
+	}
+	if v := r.Address["county"]; v != "" {
+		add(v)
+	} else {
+		add(r.Address["state_district"])
+	}
+	return strings.Join(parts, ", ")
+}
+
+// coords parses a result's latitude and longitude, which Nominatim sends as
+// strings.
+func coords(r nominatimResult) (lat, lon float64, err error) {
+	lat, err = strconv.ParseFloat(r.Lat, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("bad latitude %q: %w", r.Lat, err)
+	}
+	lon, err = strconv.ParseFloat(r.Lon, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("bad longitude %q: %w", r.Lon, err)
+	}
+	return lat, lon, nil
+}
+
+// fetch asks Nominatim for up to limit results, retrying rate-limited
+// requests up to the configured limit. It returns ErrNoResults rather than
+// an empty slice.
+func (g *Geocoder) fetch(ctx context.Context, query string, limit int) ([]nominatimResult, error) {
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := g.waitTurn(ctx); err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 
-		lat, lon, retryAfter, err := g.fetchOnce(ctx, query)
+		results, retryAfter, err := g.fetchOnce(ctx, query, limit)
 		if err == nil {
-			return lat, lon, nil
+			return results, nil
 		}
 		lastErr = err
 		if retryAfter < 0 || attempt == maxAttempts {
@@ -110,60 +275,51 @@ func (g *Geocoder) fetch(ctx context.Context, query string) (float64, float64, e
 			break
 		}
 		if retryAfter > maxRetryWait {
-			return 0, 0, fmt.Errorf("%w (asked us to wait %s, too long)", err, retryAfter)
+			return nil, fmt.Errorf("%w (asked us to wait %s, too long)", err, retryAfter)
 		}
 		if err := sleep(ctx, retryAfter); err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 	}
-	return 0, 0, lastErr
+	return nil, lastErr
 }
 
 // fetchOnce makes a single upstream request. retryAfter is negative unless the
 // server answered 429, in which case it is how long to wait before retrying.
-func (g *Geocoder) fetchOnce(ctx context.Context, query string) (lat, lon float64, retryAfter time.Duration, err error) {
+func (g *Geocoder) fetchOnce(ctx context.Context, query string, limit int) (results []nominatimResult, retryAfter time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.baseURL+"/search", nil)
 	if err != nil {
-		return 0, 0, -1, err
+		return nil, -1, err
 	}
 	q := url.Values{}
 	q.Set("q", query)
-	q.Set("format", "json")
-	q.Set("limit", "1")
+	q.Set("format", "jsonv2")
+	q.Set("addressdetails", "1")
+	q.Set("limit", strconv.Itoa(limit))
 	q.Set("countrycodes", "gb,ie")
 	req.URL.RawQuery = q.Encode()
 	req.Header.Set("User-Agent", g.userAgent)
 
 	res, err := g.http.Do(req)
 	if err != nil {
-		return 0, 0, -1, err
+		return nil, -1, err
 	}
 	defer res.Body.Close()
 
 	if res.StatusCode == http.StatusTooManyRequests {
-		return 0, 0, parseRetryAfter(res.Header.Get("Retry-After")), fmt.Errorf("geocoding failed: %s", res.Status)
+		return nil, parseRetryAfter(res.Header.Get("Retry-After")), fmt.Errorf("geocoding failed: %s", res.Status)
 	}
 	if res.StatusCode != http.StatusOK {
-		return 0, 0, -1, fmt.Errorf("geocoding failed: %s", res.Status)
+		return nil, -1, fmt.Errorf("geocoding failed: %s", res.Status)
 	}
 
-	var results []nominatimResult
 	if err := json.NewDecoder(res.Body).Decode(&results); err != nil {
-		return 0, 0, -1, fmt.Errorf("decoding geocoding response: %w", err)
+		return nil, -1, fmt.Errorf("decoding geocoding response: %w", err)
 	}
 	if len(results) == 0 {
-		return 0, 0, -1, ErrNoResults
+		return nil, -1, ErrNoResults
 	}
-
-	lat, err = strconv.ParseFloat(results[0].Lat, 64)
-	if err != nil {
-		return 0, 0, -1, err
-	}
-	lon, err = strconv.ParseFloat(results[0].Lon, 64)
-	if err != nil {
-		return 0, 0, -1, err
-	}
-	return lat, lon, -1, nil
+	return results, -1, nil
 }
 
 // waitTurn blocks until at least minInterval has passed since the previous

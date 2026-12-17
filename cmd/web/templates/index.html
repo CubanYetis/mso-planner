@@ -3,67 +3,127 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MSO Planner Dashboard</title>
+  <title>MSO Planner</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <style>
+    :root { --blue: #2563eb; --blue-dark: #1d4ed8; --grey: #6b7280; --line: #e5e7eb; --amber: #b45309; }
     body { font-family: Inter, system-ui, sans-serif; margin: 0; background: #f5f7fb; color: #111827; }
-    .page { max-width: 1200px; margin: 0 auto; padding: 24px; }
-    h1, h2 { margin: 0 0 12px; }
-    .card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; box-shadow: 0 1px 2px rgb(15 23 42 / 0.05); padding: 20px; margin-bottom: 24px; }
-    .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-    .stat { padding: 18px; border: 1px solid #e5e7eb; border-radius: 12px; background: #f8fafc; }
-    .stat strong { display: block; font-size: 1.8rem; line-height: 1; }
-    form { display: grid; gap: 16px; margin-top: 16px; }
-    .form-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: end; }
-    label { display: block; font-size: 0.9rem; font-weight: 600; margin-bottom: 6px; }
-    input[type="text"], input[type="number"], select { width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 10px; }
-    input[type="checkbox"] { margin-right: 8px; }
-    button { border: none; padding: 12px 18px; border-radius: 10px; background: #2563eb; color: white; font-weight: 700; cursor: pointer; }
-    button:hover { background: #1d4ed8; }
-    table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-    th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid #e5e7eb; }
-    th { background: #f8fafc; font-weight: 700; }
-    a { color: #2563eb; text-decoration: none; }
+    .page { max-width: 1200px; margin: 0 auto; padding: 20px 24px 40px; }
+    header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
+    header h1 { margin: 0; font-size: 1.5rem; }
+    h2 { margin: 0 0 12px; font-size: 1.15rem; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgb(15 23 42 / 0.05); padding: 18px; margin-bottom: 20px; }
+    .small { color: var(--grey); font-size: 0.9rem; }
+    .error { color: #b91c1c; font-weight: 700; margin: 12px 0 0; }
+    a { color: var(--blue); text-decoration: none; }
     a:hover { text-decoration: underline; }
-    .error { color: #b91c1c; font-weight: 700; margin-bottom: 16px; }
-    .small { color: #6b7280; font-size: 0.95rem; }
-    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 999px; background: #eef2ff; color: #3730a3; font-size: 0.85rem; }
-    #route-map { width: 100%; min-height: 420px; border-radius: 16px; border: 1px solid #d1d5db; }
-    .itinerary { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
-    .itinerary .gap { color: #b45309; }
-    .route-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+    .badge { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; background: #eef2ff; color: #3730a3; font-size: 0.8rem; white-space: nowrap; }
+
+    /* Search bar: the four things every search needs, on one line. */
+    .search { display: grid; grid-template-columns: 2fr 2fr 1fr auto; gap: 12px; align-items: end; }
+    label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
+    input[type="text"], input[type="number"], select { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 10px; font: inherit; background: #fff; }
+    button[type="submit"] { border: none; padding: 11px 20px; border-radius: 10px; background: var(--blue); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+    button[type="submit"]:hover { background: var(--blue-dark); }
+
+    /* Options: collapsed by default; the heading lists anything changed. */
+    details.options { margin-top: 12px; }
+    details.options summary { cursor: pointer; color: var(--grey); font-size: 0.9rem; }
+    details.options summary strong { color: #111827; }
+    .options-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    .options-grid .wide { grid-column: span 3; }
+    input[type="checkbox"] { margin-right: 6px; }
+
+    /* Operator multi-select: a <details> styled as a dropdown of checkboxes,
+       so picking several needs no ctrl-click and no JavaScript. */
+    details.multi { position: relative; }
+    details.multi summary { list-style: none; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    details.multi summary::-webkit-details-marker { display: none; }
+    details.multi summary::after { content: "▾"; float: right; color: var(--grey); }
+    .multi-list { position: absolute; z-index: 1000; left: 0; right: 0; margin-top: 4px; max-height: 260px; overflow-y: auto; background: #fff; border: 1px solid #d1d5db; border-radius: 10px; box-shadow: 0 4px 12px rgb(15 23 42 / 0.12); padding: 6px 0; }
+    label.check { display: block; font-weight: 400; margin: 0; padding: 5px 12px; cursor: pointer; }
+    label.check:hover { background: #f1f5f9; }
+    .multi-group { padding: 8px 12px 2px; font-size: 0.8rem; font-weight: 700; color: var(--grey); text-transform: uppercase; }
+    .mode-pick { display: grid; grid-template-columns: auto 1fr; gap: 6px; }
+    .mode-pick select { width: auto; }
+    /* Food & coffee and Operator each get their own row, the control the
+       width of one select above, with room beside it for a note. */
+    .option-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; align-items: end; }
+    .option-line > .small { padding-bottom: 10px; }
+
+    /* Route: itinerary beside the map, stacked on narrow screens. */
+    .route { display: grid; grid-template-columns: minmax(280px, 1fr) 2fr; gap: 20px; margin-bottom: 20px; }
+    .route .card { margin-bottom: 0; }
+    .route-line { margin: 0 0 14px; }
+    .end { margin: 0 0 8px; }
+    .end-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+    #route-map { width: 100%; height: 100%; min-height: 460px; border-radius: 14px; border: 1px solid #d1d5db; }
+    .itinerary { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 12px; }
+    .itinerary li { border-left: 3px solid var(--blue); padding-left: 10px; }
+    .itinerary .gap { border-left-color: var(--amber); color: var(--amber); }
+    .itinerary .destination { border-left-color: #dc2626; }
+    .stop-link { border: none; background: none; padding: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer; }
+    .stop-link:hover { color: var(--blue); }
+
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { background: #f8fafc; font-weight: 700; font-size: 0.9rem; }
+
+    /* Map markers: chosen stops are numbered pins, the rest small dots. */
+    .stop-pin { background: var(--blue); color: #fff; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 4px rgb(0 0 0 / 0.4); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+
+    @media (max-width: 800px) {
+      .search, .options-grid { grid-template-columns: 1fr; }
+      .options-grid .wide { grid-column: auto; }
+      .option-line { grid-template-columns: 1fr; }
+      .option-line > .small { padding-bottom: 0; }
+      .route { grid-template-columns: 1fr; }
+      #route-map { min-height: 340px; }
+    }
   </style>
 </head>
 <body>
   <div class="page">
-    <h1>MSO Planner Dashboard</h1>
-    <p class="small">Browse scraped motorway services and calculate a likely route on trunk roads.</p>
+    <header>
+      <h1>MSO Planner</h1>
+      <span class="small">Motorway service stops for your journey</span>
+    </header>
 
     {{if .Error}}
-      <div class="error">{{.Error}}</div>
+      <div class="card error">{{.Error}}</div>
     {{end}}
 
-    <div class="stats">
-      <div class="stat"><strong>{{.Total}}</strong> Services total</div>
-      <div class="stat"><strong>{{.WithFuel}}</strong> With fuel</div>
-      <div class="stat"><strong>{{.WithEV}}</strong> With EV charging</div>
-      <div class="stat"><strong>{{len .Services}}</strong> Shown</div>
-    </div>
-
-    <div class="card">
-      <h2>Filters</h2>
-      <form method="get" action="/">
-        <div class="form-row">
-          <div>
-            <label for="road">Road</label>
-            <input id="road" name="road" type="text" value="{{.Filters.Road}}" placeholder="e.g. M1, A1(M)">
-          </div>
-          <div>
-            <label for="operator">Operator</label>
-            <input id="operator" name="operator" type="text" value="{{.Filters.Operator}}" placeholder="Moto, Welcome Break">
-          </div>
+    <form class="card" method="get" action="/">
+      <div class="search">
+        <div>
+          <label for="start">From</label>
+          <input id="start" name="start" type="text" value="{{.Filters.Start}}" placeholder="Town, postcode, junction…">
         </div>
-        <div class="form-row">
+        <div>
+          <label for="end">To</label>
+          <input id="end" name="end" type="text" value="{{.Filters.End}}" placeholder="Town, postcode, junction…">
+        </div>
+        <div>
+          <label for="every">Stop every</label>
+          <select id="every" name="every">
+            {{range .StopEveryOpts}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+            {{end}}
+          </select>
+        </div>
+        <div>
+          <button type="submit">Plan</button>
+        </div>
+      </div>
+      {{with .Filters.StartPick}}<input type="hidden" name="start_pick" value="{{.}}">{{end}}
+      {{with .Filters.EndPick}}<input type="hidden" name="end_pick" value="{{.}}">{{end}}
+      {{/* No visible controls for these any more, but a link may set them;
+           carry them so the next search keeps them. */}}
+      {{with .Filters.Road}}<input type="hidden" name="road" value="{{.}}">{{end}}
+      {{if ne .Filters.Limit .DefaultLimit}}<input type="hidden" name="limit" value="{{.Filters.Limit}}">{{end}}
+
+      <details class="options">
+        <summary>Options{{if .OptionsSet}}: <strong>{{join .OptionsSet ", "}}</strong>{{end}}</summary>
+        <div class="options-grid">
           {{range .PrefControls}}
           <div>
             <label for="pref-{{.Name}}">{{.Label}}</label>
@@ -74,82 +134,83 @@
             </select>
           </div>
           {{end}}
-          <div>
+          <div class="wide option-line">
+            <div>
+              <label>Food &amp; coffee</label>
+              <details class="multi">
+                <summary>{{if .Brands}}{{join .Brands " or "}}{{else}}Any{{end}}</summary>
+                <div class="multi-list">
+                  {{range .BrandGroups}}<div class="multi-group">{{.Name}}</div>
+                  {{range .Options}}<label class="check"><input type="checkbox" name="brand" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
+                  {{end}}{{end}}
+                </div>
+              </details>
+            </div>
+            <span class="small">Matches services with any of the ticked brands, not all of them.</span>
+          </div>
+          <div class="wide option-line">
+            <div>
+              <label>Operator</label>
+              <div class="mode-pick">
+                <select name="operator_mode" aria-label="Avoid or only these operators">
+                  <option value="avoid"{{if .Filters.AvoidOperators}} selected{{end}}>Avoid</option>
+                  <option value="only"{{if not .Filters.AvoidOperators}} selected{{end}}>Only</option>
+                </select>
+                <details class="multi">
+                  <summary>{{if .Filters.Operators}}{{join .Filters.Operators ", "}}{{else}}None{{end}}</summary>
+                  <div class="multi-list">
+                    {{range .OperatorOpts}}<label class="check"><input type="checkbox" name="operator" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
+                    {{end}}
+                  </div>
+                </details>
+              </div>
+            </div>
+          </div>
+          <div class="wide">
             <label><input id="detour" name="detour" type="checkbox"{{if .Detour}} checked{{end}}>Include stops off the route</label>
-            <span class="small">Up to 5 km away; detour shown is a rough there-and-back.</span>
+            <span class="small">Up to 5 km away; the detour shown is a rough there-and-back.</span>
           </div>
         </div>
-        <div class="form-row">
-          <div>
-            <label for="every">Stop every</label>
-            <select id="every" name="every">
-              {{range .StopEveryOpts}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
-              {{end}}
-            </select>
-          </div>
-        </div>
-        <div class="form-row">
-          <div>
-            <label for="start">Start</label>
-            <input id="start" name="start" type="text" value="{{.Filters.Start}}" placeholder="City, motorway junction, postcode...">
-          </div>
-          <div>
-            <label for="end">Destination</label>
-            <input id="end" name="end" type="text" value="{{.Filters.End}}" placeholder="City, motorway junction, postcode...">
-          </div>
-          <div>
-            <label for="limit">Result limit</label>
-            <input id="limit" name="limit" type="number" min="10" max="1000" value="{{.Filters.Limit}}">
-          </div>
-          <div style="display:flex; align-items:flex-end;">
-            <button type="submit">Search route</button>
-          </div>
-        </div>
-      </form>
+      </details>
+
       {{if .RouteError}}
         <div class="error">{{.RouteError}}</div>
+        {{/* Both ends were found but couldn't be routed between: offer the
+             other candidates, as one of them may well work. */}}
+        {{if and (not .Route.Geometry) (or .FromAlts .ToAlts)}}<div class="ends-retry">{{template "ends" .}}</div>{{end}}
       {{end}}
-    </div>
+    </form>
 
-    {{if and .Route.Geometry .StopEvery}}
-    <div class="card">
-      <h2>Itinerary</h2>
-      {{if .Itinerary}}
-      <ul class="itinerary">
-        {{range .Itinerary}}
-        {{if .Gap}}
-        <li class="gap"><strong>No suitable stop around {{hm .Target}}</strong> <span class="small">nothing that meets your preferences within {{hm $.StopSlack}} either side</span></li>
+    {{if .Route.Geometry}}
+    <div class="route">
+      <div class="card">
+        <h2>Itinerary</h2>
+        {{template "ends" .}}
+        <p class="route-line small">{{printf "%.0f" .Route.DistanceKM}} km, about {{hm .Route.Time}}{{if .Route.Roads}}, via {{join .Route.Roads ", "}}{{end}}</p>
+        {{if not .StopEvery}}
+        <p class="small">No stop schedule: choose an interval under "Stop every" to plan one.</p>
+        {{else if .Itinerary}}
+        <ul class="itinerary">
+          {{range .Itinerary}}
+          {{if .Gap}}
+          <li class="gap"><strong>No suitable stop around {{hm .Leg.Time}}</strong>, {{printf "%.0f km" .Leg.KM}} · {{printf "%.0f%%" .Leg.Percent}}<br><span class="small">nothing that meets your options within {{hm $.StopSlack}} either side</span></li>
+          {{else}}
+          <li><button type="button" class="stop-link" data-stop="{{.Number}}">Stop {{.Number}}: {{hm .Leg.Time}}</button>, {{printf "%.0f km" .Leg.KM}} · {{printf "%.0f%%" .Leg.Percent}}<br><a href="{{.Service.MSOURL}}" target="_blank" rel="noreferrer noopener">{{.Service.Name}}</a> {{range .Service.Reasons}}<span class="badge">{{.}}</span> {{end}}</li>
+          {{end}}
+          {{end}}
+          <li class="destination"><strong>Destination: {{hm .Arrival.Time}}</strong>, {{printf "%.0f km" .Arrival.KM}} · {{printf "%.0f%%" .Arrival.Percent}}<br>{{.Route.End}}</li>
+        </ul>
         {{else}}
-        <li><strong>Stop {{.Number}}: {{hm .At}}</strong>, {{printf "%.0f km" .Service.AlongKM}} &middot; <a href="{{.Service.MSOURL}}" target="_blank" rel="noreferrer noopener">{{.Service.Name}}</a> {{range .Service.Reasons}}<span class="badge">{{.}}</span> {{end}}</li>
+        <p>No stops needed: the whole drive is about {{hm .Route.Time}}.</p>
         {{end}}
-        {{end}}
-      </ul>
-      {{else}}
-      <p>No stops needed: the whole drive is about {{hm .Route.Time}}.</p>
-      {{end}}
-      <p class="small">Times assume a steady average speed over the whole route, and don't include time spent at the stops.</p>
-    </div>
-    {{end}}
-
-    {{if ne .RouteGeometryJS "null"}}
-    <div class="card">
-      <h2>Route summary</h2>
-      <div class="route-summary">
-        <div class="stat"><strong>{{printf "%.1f" .Route.DistanceKM}}</strong> km route</div>
-        <div class="stat"><strong>{{printf "%.1f" .Route.DurationHrs}}</strong> hours</div>
-        <div class="stat"><strong>{{len .Route.Roads}}</strong> trunk roads</div>
+        <p class="small">Times assume a steady average speed, and don't include time spent at the stops.</p>
       </div>
-      {{if .Route.Roads}}
-        <p class="small">Roads on the route: {{join .Route.Roads ", "}}</p>
-      {{else}}
-        <p class="small">Road shape is available, but no trunk road names were extracted from the route steps.</p>
-      {{end}}
       <div id="route-map"></div>
     </div>
     {{end}}
 
     <div class="card">
-      <h2>Service listings</h2>
+      <h2>{{if .Route.Geometry}}All services on the route{{else}}Services{{end}} <span class="small">({{len .Services}})</span></h2>
       <table>
         <thead>
           <tr>
@@ -190,17 +251,80 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script>
-    const routeGeometry = {{.RouteGeometryJS}};
+    // html/template writes these Go values as JSON (null when empty).
+    const routeGeometry = {{.Route.Geometry}};
+    const points = {{.MapPoints}} || [];
+    const ends = [
+      { lat: {{.Route.StartLat}}, lon: {{.Route.StartLon}}, name: {{.Route.Start}}, colour: '#16a34a' },
+      { lat: {{.Route.EndLat}}, lon: {{.Route.EndLon}}, name: {{.Route.End}}, colour: '#dc2626' },
+    ];
+
+    // Popups are built as DOM nodes with textContent, never as HTML strings:
+    // service names come from scraped pages.
+    function popup(name, url, label) {
+      const div = document.createElement('div');
+      let title = document.createElement('strong');
+      if (url && url.startsWith('https://')) {
+        title = document.createElement('a');
+        title.href = url;
+        title.target = '_blank';
+        title.rel = 'noreferrer noopener';
+      }
+      title.textContent = name;
+      div.append(title);
+      if (label) {
+        const line = document.createElement('div');
+        line.textContent = label;
+        div.append(line);
+      }
+      return div;
+    }
+
     if (routeGeometry && routeGeometry.length) {
       const map = L.map('route-map');
-      const routeLine = L.polyline(routeGeometry.map(p => [p.lat, p.lon]), { color: '#2563eb', weight: 5, opacity: 0.8 }).addTo(map);
-      const bounds = routeLine.getBounds();
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
         maxZoom: 18,
       }).addTo(map);
-      map.fitBounds(bounds.pad(0.2));
+      const routeLine = L.polyline(routeGeometry.map(p => [p.lat, p.lon]), { color: '#2563eb', weight: 5, opacity: 0.7 }).addTo(map);
+
+      for (const e of ends) {
+        L.circleMarker([e.lat, e.lon], { radius: 8, color: '#fff', weight: 2, fillColor: e.colour, fillOpacity: 1 })
+          .bindPopup(popup(e.name)).addTo(map);
+      }
+
+      // Other services first, so the numbered stops draw on top of them.
+      const stopMarkers = {};
+      for (const p of points.filter(p => !p.stop)) {
+        L.circleMarker([p.lat, p.lon], { radius: 5, color: '#fff', weight: 1, fillColor: '#6b7280', fillOpacity: 0.9 })
+          .bindPopup(popup(p.name, p.url, p.label)).addTo(map);
+      }
+      for (const p of points.filter(p => p.stop)) {
+        const icon = L.divIcon({ className: 'stop-pin', html: String(Number(p.stop)), iconSize: [28, 28] });
+        stopMarkers[p.stop] = L.marker([p.lat, p.lon], { icon, zIndexOffset: 1000, title: 'Stop ' + p.stop })
+          .bindPopup(popup(p.name, p.url, p.label)).addTo(map);
+      }
+
+      map.fitBounds(routeLine.getBounds().pad(0.1));
+
+      // Clicking a stop in the itinerary shows it on the map.
+      for (const button of document.querySelectorAll('.stop-link')) {
+        button.addEventListener('click', () => {
+          const marker = stopMarkers[button.dataset.stop];
+          if (marker) {
+            map.setView(marker.getLatLng(), Math.max(map.getZoom(), 11));
+            marker.openPopup();
+          }
+        });
+      }
     }
   </script>
 </body>
 </html>
+
+{{define "ends"}}
+        <p class="end"><span class="end-dot" style="background:#16a34a"></span>From <strong>{{.From.Place.Label}}</strong>
+          {{with .FromAlts}}<br><span class="small">Not this? {{range $i, $a := .}}{{if $i}} · {{end}}<a href="{{$a.URL}}">{{$a.Label}}</a>{{end}}</span>{{end}}</p>
+        <p class="end"><span class="end-dot" style="background:#dc2626"></span>To <strong>{{.To.Place.Label}}</strong>
+          {{with .ToAlts}}<br><span class="small">Not this? {{range $i, $a := .}}{{if $i}} · {{end}}<a href="{{$a.URL}}">{{$a.Label}}</a>{{end}}</span>{{end}}</p>
+{{end}}

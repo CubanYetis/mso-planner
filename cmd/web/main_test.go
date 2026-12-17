@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"html"
 	"io"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -18,7 +20,7 @@ import (
 // TestTemplateRenders guards the field references in index.html — a typo in
 // the template fails at runtime, not at build time, without this.
 func TestTemplateRenders(t *testing.T) {
-	data := dashboardData{
+	data := pageData{
 		Services: []planner.RouteService{
 			{ServiceArea: models.ServiceArea{Name: "Test Services"}, AlongMeters: 42000},
 		},
@@ -27,7 +29,7 @@ func TestTemplateRenders(t *testing.T) {
 	if err := templates.ExecuteTemplate(io.Discard, "index.html", data); err != nil {
 		t.Fatalf("render with route: %v", err)
 	}
-	if err := templates.ExecuteTemplate(io.Discard, "index.html", dashboardData{}); err != nil {
+	if err := templates.ExecuteTemplate(io.Discard, "index.html", pageData{}); err != nil {
 		t.Fatalf("render without route: %v", err)
 	}
 }
@@ -58,7 +60,7 @@ func TestParsePreferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := parsePreferences(q); got != tt.want {
+			if got := parsePreferences(q, testBrands); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parsePreferences(%q) = %+v, want %+v", tt.query, got, tt.want)
 			}
 		})
@@ -73,7 +75,7 @@ func TestTemplateKeepsPreferences(t *testing.T) {
 		{Fuel: planner.Prefer, StopEvery: 0}, // schedule turned off
 	} {
 		var buf bytes.Buffer
-		data := dashboardData{
+		data := pageData{
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
@@ -95,7 +97,7 @@ func TestTemplateKeepsPreferences(t *testing.T) {
 		if regexp.MustCompile(`<input id="detour" name="detour" type="checkbox" checked>`).MatchString(buf.String()) {
 			q.Set("detour", "on")
 		}
-		if got := parsePreferences(q); got != prefs {
+		if got := parsePreferences(q, testBrands); !reflect.DeepEqual(got, prefs) {
 			t.Errorf("form re-submits as %+v, want %+v (selected: %v)", got, prefs, q)
 		}
 	}
@@ -160,29 +162,37 @@ func TestSelectServicesSchedule(t *testing.T) {
 // stops, gaps, and the short-trip message, and that table rows are marked.
 func TestTemplateShowsItinerary(t *testing.T) {
 	route := routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}, Duration: 5 * 3600}
-	chosen := planner.RouteService{ServiceArea: models.ServiceArea{Slug: "chosen", Name: "Chosen Services"}, Rank: 4, Reasons: []string{"Dog walk"}}
-	rows, numbers := numberStops([]planner.Stop{
+	// 500 km in 5 h: 100 km/h, so the stop at 175 km is reached at 1h45.
+	route.Distance, route.DistanceKM = 500_000, 500
+	route.End = "Journey's End, Shire"
+	chosen := planner.RouteService{ServiceArea: models.ServiceArea{Slug: "chosen", Name: "Chosen Services"}, AlongMeters: 175_000, Rank: 4, Reasons: []string{"Dog walk"}}
+	itinerary := []planner.Stop{
 		{Target: 2 * time.Hour, At: 105 * time.Minute, Service: chosen},
 		{Target: 225 * time.Minute, At: 225 * time.Minute, Gap: true},
-	})
-	data := dashboardData{
+	}
+	legs := planner.Legs(itinerary, route.Distance, route.Time())
+	rows, numbers := numberStops(itinerary, legs)
+	data := pageData{
 		Route:       route,
 		StopEvery:   2 * time.Hour,
 		StopSlack:   30 * time.Minute,
 		Itinerary:   rows,
 		StopNumbers: numbers,
 		Services:    []planner.RouteService{chosen},
+		Arrival:     legs[len(legs)-1],
 	}
 	var buf bytes.Buffer
 	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"<strong>Stop 1: 1h45</strong>",
+		// Every line is its own leg, plus how far along the route it is.
+		`data-stop="1">Stop 1: 1h45</button>, 175 km · 35%`,
+		"No suitable stop around 2h</strong>, 200 km · 75%",
 		"Chosen Services</a>",
-		"No suitable stop around 3h45",
 		"within 30m either side",
 		`<td>#4 <span class="badge">Stop 1</span></td>`,
+		"<strong>Destination: 3h15</strong>, 325 km · 100%<br>Journey&#39;s End, Shire</li>",
 	} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %s", want)
@@ -199,15 +209,18 @@ func TestTemplateShowsItinerary(t *testing.T) {
 	if !strings.Contains(buf.String(), "No stops needed: the whole drive is about 1h30.") {
 		t.Error("missing short-trip message")
 	}
+	if strings.Contains(buf.String(), "Destination:") {
+		t.Error("destination entry shown with no stops to follow")
+	}
 
-	// No schedule wanted: no card at all.
+	// No schedule wanted: the card still shows the route, and says so.
 	buf.Reset()
 	data.StopEvery = 0
 	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), "<h2>Itinerary</h2>") {
-		t.Error("itinerary card shown with no schedule wanted")
+	if !strings.Contains(buf.String(), "No stop schedule") || strings.Contains(buf.String(), `<ul class="itinerary">`) {
+		t.Error("with no schedule wanted, want the no-schedule note and no stop list")
 	}
 }
 
@@ -215,7 +228,7 @@ func TestTemplateShowsItinerary(t *testing.T) {
 // show the estimate.
 func TestTemplateShowsDetour(t *testing.T) {
 	var buf bytes.Buffer
-	data := dashboardData{
+	data := pageData{
 		Services: []planner.RouteService{
 			{ServiceArea: models.ServiceArea{Name: "On"}, OffRouteMeters: 300},
 			{ServiceArea: models.ServiceArea{Name: "Off"}, OffRouteMeters: 2600},
@@ -236,7 +249,7 @@ func TestTemplateShowsDetour(t *testing.T) {
 // stop's rank and its badges.
 func TestTemplateShowsRankAndReasons(t *testing.T) {
 	var buf bytes.Buffer
-	data := dashboardData{
+	data := pageData{
 		Services: []planner.RouteService{{
 			ServiceArea: models.ServiceArea{Name: "Test Services"},
 			Rank:        3,
@@ -303,3 +316,395 @@ func TestSelectServicesLimitAfterDetour(t *testing.T) {
 		t.Errorf("detour on: got %+v, want just off-route (better rated)", got)
 	}
 }
+
+func TestOptionsSet(t *testing.T) {
+	defaults := searchFilters{Limit: defaultLimit}
+	if got := optionsSet(planner.Preferences{StopEvery: 2 * time.Hour}, defaults); got != nil {
+		t.Errorf("defaults: got %q, want nothing", got)
+	}
+	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, Brands: parseBrands([]string{"Starbucks", "LEON"}, testBrands)}
+	filters := searchFilters{Road: "M1", Operators: []string{"Moto", "Roadchef"}, Limit: 50}
+	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "Starbucks or LEON", "only Moto or Roadchef", "limit 50"}
+	if got := optionsSet(prefs, filters); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	filters.AvoidOperators = true
+	if got := optionsSet(planner.Preferences{}, filters); !reflect.DeepEqual(got, []string{"road M1", "avoid Moto or Roadchef", "limit 50"}) {
+		t.Errorf("avoiding: got %q", got)
+	}
+}
+
+func TestMapPoints(t *testing.T) {
+	stop := planner.RouteService{
+		ServiceArea:    models.ServiceArea{Slug: "stop", Name: "Stop Services", Latitude: 52.5, Longitude: -1},
+		AlongMeters:    89000,
+		Rank:           2,
+		OffRouteMeters: 100,
+	}
+	other := planner.RouteService{
+		ServiceArea:    models.ServiceArea{Slug: "other", Name: "Other Services", Latitude: 52.6, Longitude: -1.04},
+		AlongMeters:    100000,
+		Rank:           1,
+		OffRouteMeters: 2700,
+	}
+	itinerary := []planner.Stop{{At: 67 * time.Minute, Service: stop}}
+	got := mapPoints([]planner.RouteService{stop, other}, map[string]int{"stop": 1}, itinerary)
+	want := []mapPoint{
+		{Lat: 52.5, Lon: -1, Name: "Stop Services", Stop: 1, Label: "Stop 1 · 1h07 · 89 km · on route"},
+		{Lat: 52.6, Lon: -1.04, Name: "Other Services", Label: "Rank #1 · 100 km · ~5.4 km detour"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestMapScriptEscapesNames checks scraped text reaches the map's script
+// as a JSON string, not as markup or code: a name containing </script>
+// must not end the script element.
+func TestMapScriptEscapesNames(t *testing.T) {
+	hostile := `Evil</script><script>alert(1)</script>`
+	data := pageData{
+		Route:     routeData{Start: hostile, Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}},
+		MapPoints: []mapPoint{{Lat: 52.5, Lon: -1, Name: hostile}},
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	if strings.Contains(page, "<script>alert(1)") {
+		t.Fatal("hostile name was written into the page unescaped")
+	}
+	for _, want := range []string{
+		`const routeGeometry = [{"lat":52,"lon":-1},{"lat":53,"lon":-1}];`,
+		`"name":"Evil\u003c/script\u003e`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}
+
+func TestPickRoundTrip(t *testing.T) {
+	p := geo.Place{Label: "Donington Park, Castle Donington, Leicestershire", Lat: 52.8306, Lon: -1.3756}
+	v := formatPick(p)
+	got, ok := parsePick(v, p.Label)
+	if !ok || got != p {
+		t.Fatalf("parsePick(%q) = %+v, %v; want %+v, true", v, got, ok, p)
+	}
+	if _, ok := parsePick(v, "Donington"); ok {
+		t.Error("pick used after the box was edited")
+	}
+}
+
+func TestParsePickRejectsJunk(t *testing.T) {
+	for _, v := range []string{"", "52,-1", "x,-1,Here", "52,y,Here", "91,-1,Here", "52,181,Here", "NaN,-1,Here", "52,NaN,Here", "Inf,-1,Here"} {
+		if _, ok := parsePick(v, "Here"); ok {
+			t.Errorf("parsePick(%q) accepted", v)
+		}
+	}
+}
+
+func TestAltLinks(t *testing.T) {
+	query := url.Values{"start": {"donnington park"}, "end": {"leeds"}, "every": {"90"}, "dog": {"require"}}
+	from := endpoint{
+		Place:        geo.Place{Label: "Donnington Park, Chichester, West Sussex", Lat: 50.82, Lon: -0.8},
+		Alternatives: []geo.Place{{Label: "Donnington Park, Donnington, West Berkshire", Lat: 51.41, Lon: -1.33}},
+	}
+	to := endpoint{Place: geo.Place{Label: "Leeds, West Yorkshire", Lat: 53.8, Lon: -1.55}}
+	filters := searchFilters{
+		Start: from.Place.Label, StartPick: formatPick(from.Place),
+		End: to.Place.Label, EndPick: formatPick(to.Place),
+	}
+	fromAlts, toAlts := altLinks(query, filters, from, to)
+	if len(fromAlts) != 1 || toAlts != nil {
+		t.Fatalf("got %d from and %d to links, want 1 and 0", len(fromAlts), len(toAlts))
+	}
+
+	u, err := url.Parse(fromAlts[0].URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	// Following the link must plan with the alternative and the same
+	// destination, without searching either again, and keep other options.
+	if p, ok := parsePick(q.Get("start_pick"), q.Get("start")); !ok || p != from.Alternatives[0] {
+		t.Errorf("start: got %q / %q, want the alternative pinned", q.Get("start"), q.Get("start_pick"))
+	}
+	if p, ok := parsePick(q.Get("end_pick"), q.Get("end")); !ok || p != to.Place {
+		t.Errorf("end: got %q / %q, want the resolved destination pinned", q.Get("end"), q.Get("end_pick"))
+	}
+	if q.Get("every") != "90" || q.Get("dog") != "require" {
+		t.Errorf("other options lost: %v", q)
+	}
+	if got := parsePreferences(q, testBrands); got.StopEvery != 90*time.Minute || got.DogWalk != planner.Require {
+		t.Errorf("preferences from link = %+v", got)
+	}
+}
+
+// TestTemplateShowsPlacesAndAlternatives checks the matched places and the
+// alternatives are shown, and that the form carries the picks forward.
+func TestTemplateShowsPlacesAndAlternatives(t *testing.T) {
+	data := pageData{
+		Filters: searchFilters{Start: "Here, Shire", StartPick: "52.000000,-1.000000,Here, Shire"},
+		From:    endpoint{Place: geo.Place{Label: "Here, Shire"}},
+		To:      endpoint{Place: geo.Place{Label: "There, Shire"}},
+		Route:   routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}},
+		ToAlts:  []altLink{{Label: "There, Elsewhere", URL: "/?end=There%2C+Elsewhere"}, {Label: "Thereabouts", URL: "/?end=Thereabouts"}},
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	alts := page
+	if i := strings.Index(page, "Not this?"); i >= 0 {
+		alts = page[i:min(i+300, len(page))]
+	}
+	for _, want := range []string{
+		"From <strong>Here, Shire</strong>",
+		"To <strong>There, Shire</strong>",
+		`<a href="/?end=There%2C&#43;Elsewhere">There, Elsewhere</a> · <a href="/?end=Thereabouts">Thereabouts</a>`,
+		`<input type="hidden" name="start_pick" value="52.000000,-1.000000,Here, Shire">`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %s\nalternatives rendered as: %s", want, alts)
+		}
+	}
+	if strings.Contains(page, `name="end_pick"`) {
+		t.Error("end_pick written with no pick")
+	}
+	if strings.Count(page, "Not this?") != 1 {
+		t.Errorf("want exactly one 'Not this?' (only To has alternatives)")
+	}
+}
+
+func TestParseFiltersOperators(t *testing.T) {
+	r := httptest.NewRequest("GET", "/?operator=Moto&operator=+Roadchef+&operator=", nil)
+	if got, want := parseFilters(r).Operators, []string{"Moto", "Roadchef"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := parseFilters(httptest.NewRequest("GET", "/", nil)).Operators; got != nil {
+		t.Errorf("no operator: got %q, want nil", got)
+	}
+}
+
+func TestOperatorOptions(t *testing.T) {
+	got := operatorOptions([]string{"Moto", "Roadchef", "Welcome Break"}, []string{"roadchef", "Old Name"})
+	want := []option{
+		{Value: "Moto", Label: "Moto"},
+		{Value: "Roadchef", Label: "Roadchef", Selected: true}, // case-insensitive
+		{Value: "Welcome Break", Label: "Welcome Break"},
+		{Value: "Old Name", Label: "Old Name", Selected: true}, // unknown, kept
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestTemplateKeepsOperators checks the ticked operators re-submit as the
+// same filter, and that the Road box is gone.
+func TestTemplateKeepsOperators(t *testing.T) {
+	selected := []string{"Moto", "Welcome Break"}
+	data := pageData{
+		Filters:      searchFilters{Operators: selected},
+		OperatorOpts: operatorOptions([]string{"Moto", "Roadchef", "Welcome Break"}, selected),
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+
+	ticked := regexp.MustCompile(`<input type="checkbox" name="operator" value="([^"]+)" checked>`)
+	q := url.Values{}
+	for _, m := range ticked.FindAllStringSubmatch(page, -1) {
+		q.Add("operator", html.UnescapeString(m[1]))
+	}
+	r := httptest.NewRequest("GET", "/?"+q.Encode(), nil)
+	if got := parseFilters(r).Operators; !reflect.DeepEqual(got, selected) {
+		t.Errorf("form re-submits operators %q, want %q", got, selected)
+	}
+	if !strings.Contains(page, "<summary>Moto, Welcome Break</summary>") {
+		t.Error("dropdown heading doesn't list the chosen operators")
+	}
+	if strings.Contains(page, `name="road"`) {
+		t.Error("the Road box should be gone")
+	}
+}
+
+func TestParseBrands(t *testing.T) {
+	got := brandNames(parseBrands([]string{"starbucks", "LEON", "Starbucks", "Not A Brand", " greggs "}, testBrands))
+	if want := []string{"Starbucks", "LEON", "Greggs"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q (canonical names, once each, unknown dropped)", got, want)
+	}
+}
+
+func TestParseFiltersOperatorMode(t *testing.T) {
+	for query, wantAvoid := range map[string]bool{
+		"/":                                  true, // avoiding is the default
+		"/?operator=Roadchef":                true,
+		"/?operator=Moto&operator_mode=only": false,
+		"/?operator_mode=avoid":              true,
+		"/?operator_mode=junk":               true,
+	} {
+		if got := parseFilters(httptest.NewRequest("GET", query, nil)).AvoidOperators; got != wantAvoid {
+			t.Errorf("%s: AvoidOperators = %v, want %v", query, got, wantAvoid)
+		}
+	}
+}
+
+func TestBrandGroups(t *testing.T) {
+	groups := brandGroups(testBrands, parseBrands([]string{"LEON"}, testBrands))
+	if len(groups) != 2 || groups[0].Name != "Coffee" || groups[1].Name != "Food" {
+		t.Fatalf("groups = %+v, want Coffee then Food", groups)
+	}
+	n, ticked := 0, []string{}
+	for _, g := range groups {
+		for _, o := range g.Options {
+			n++
+			if o.Selected {
+				ticked = append(ticked, o.Value)
+			}
+		}
+	}
+	if n != len(testBrands) || !reflect.DeepEqual(ticked, []string{"LEON"}) {
+		t.Errorf("%d options (want %d), ticked %q (want LEON)", n, len(testBrands), ticked)
+	}
+}
+
+// TestTemplateKeepsBrandsAndOperatorMode checks ticked brands and the
+// Avoid/Only switch re-submit as they were, and the limit box is gone.
+func TestTemplateKeepsBrandsAndOperatorMode(t *testing.T) {
+	for _, avoid := range []bool{true, false} {
+		brands := []string{"Starbucks", "LEON"}
+		filters := searchFilters{Operators: []string{"Roadchef"}, AvoidOperators: avoid}
+		data := pageData{
+			Filters:      filters,
+			OperatorOpts: operatorOptions([]string{"Moto", "Roadchef"}, filters.Operators),
+			BrandGroups:  brandGroups(testBrands, parseBrands(brands, testBrands)),
+			Brands:       brands,
+		}
+		var buf bytes.Buffer
+		if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+			t.Fatal(err)
+		}
+		page := buf.String()
+
+		q := url.Values{}
+		for _, m := range regexp.MustCompile(`<input type="checkbox" name="(brand|operator)" value="([^"]+)" checked>`).FindAllStringSubmatch(page, -1) {
+			q.Add(m[1], html.UnescapeString(m[2]))
+		}
+		if m := regexp.MustCompile(`(?s)<select name="operator_mode"[^>]*>.*?<option value="(\w+)" selected>`).FindStringSubmatch(page); m != nil {
+			q.Set("operator_mode", m[1])
+		}
+		r := httptest.NewRequest("GET", "/?"+q.Encode(), nil)
+		if got := brandNames(parsePreferences(r.URL.Query(), testBrands).Brands); !reflect.DeepEqual(got, brands) {
+			t.Errorf("brands re-submit as %q, want %q", got, brands)
+		}
+		if got := parseFilters(r); got.AvoidOperators != avoid || !reflect.DeepEqual(got.Operators, filters.Operators) {
+			t.Errorf("avoid=%v: re-submits as avoid=%v operators %q", avoid, got.AvoidOperators, got.Operators)
+		}
+		if !strings.Contains(page, "<summary>Starbucks or LEON</summary>") {
+			t.Error("brand dropdown heading doesn't list the chosen brands")
+		}
+		if strings.Contains(page, `name="limit"`) {
+			t.Error("the Services listed box should be gone")
+		}
+	}
+}
+
+// TestOptionsOrder pins the Options layout: facility selects, then Food &
+// coffee (with its any-not-all note), then Operator on its own row with its
+// Avoid/Only switch, then the detour checkbox last.
+func TestOptionsOrder(t *testing.T) {
+	var buf bytes.Buffer
+	data := pageData{PrefControls: prefControls(planner.Preferences{}), BrandGroups: brandGroups(testBrands, nil)}
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	order := []string{
+		`name="dog"`,
+		`<label>Food &amp; coffee</label>`,
+		"any of the ticked brands, not all of them",
+		`<label>Operator</label>`,
+		`name="operator_mode"`,
+		`name="detour"`,
+	}
+	last := -1
+	for _, s := range order {
+		i := strings.Index(page, s)
+		if i < 0 {
+			t.Fatalf("missing %s", s)
+		}
+		if i < last {
+			t.Errorf("%s is out of order", s)
+		}
+		last = i
+	}
+}
+
+// TestTemplateCarriesHiddenFilters checks road= and limit=, which have no
+// visible controls any more, survive the next search when a link set them,
+// and aren't added when it didn't.
+func TestTemplateCarriesHiddenFilters(t *testing.T) {
+	render := func(f searchFilters) string {
+		var buf bytes.Buffer
+		if err := templates.ExecuteTemplate(&buf, "index.html", pageData{Filters: f, DefaultLimit: defaultLimit}); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+
+	page := render(searchFilters{Road: "M1", Limit: 10})
+	q := url.Values{}
+	for _, m := range regexp.MustCompile(`<input type="hidden" name="(road|limit)" value="([^"]*)">`).FindAllStringSubmatch(page, -1) {
+		q.Set(m[1], m[2])
+	}
+	got := parseFilters(httptest.NewRequest("GET", "/?"+q.Encode(), nil))
+	if got.Road != "M1" || got.Limit != 10 {
+		t.Errorf("re-submits as road=%q limit=%d, want M1 and 10", got.Road, got.Limit)
+	}
+
+	page = render(searchFilters{Limit: defaultLimit})
+	if strings.Contains(page, `name="road"`) || strings.Contains(page, `name="limit"`) {
+		t.Error("hidden road/limit written when neither was set")
+	}
+}
+
+// TestTemplateOffersAlternativesWhenRoutingFails is a regression test: if
+// the best match for an end can't be routed to, its alternatives used to
+// vanish along with the itinerary, leaving no way to pick a better one.
+func TestTemplateOffersAlternativesWhenRoutingFails(t *testing.T) {
+	data := pageData{
+		From:       endpoint{Place: geo.Place{Label: "Island Place, Scilly"}},
+		To:         endpoint{Place: geo.Place{Label: "Leeds, West Yorkshire"}},
+		FromAlts:   []altLink{{Label: "Island Place, Mainland", URL: "/?start=Island+Place%2C+Mainland"}},
+		RouteError: "route error: no route found",
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	for _, want := range []string{"route error: no route found", "From <strong>Island Place, Scilly</strong>", ">Island Place, Mainland</a>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+
+	// With nothing else to offer, the error stands alone.
+	buf.Reset()
+	data.FromAlts = nil
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), `class="ends-retry"`) {
+		t.Error("ends shown under a routing error with no alternatives to offer")
+	}
+}
+
+// testBrands is the brand list the tests read forms with, built once as the
+// server builds it at startup.
+var testBrands = planner.DefaultBrands()
