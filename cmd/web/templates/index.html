@@ -29,6 +29,8 @@
     .small { color: #6b7280; font-size: 0.95rem; }
     .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 999px; background: #eef2ff; color: #3730a3; font-size: 0.85rem; }
     #route-map { width: 100%; min-height: 420px; border-radius: 16px; border: 1px solid #d1d5db; }
+    .itinerary { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+    .itinerary .gap { color: #b45309; }
     .route-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
   </style>
 </head>
@@ -79,6 +81,15 @@
         </div>
         <div class="form-row">
           <div>
+            <label for="every">Stop every</label>
+            <select id="every" name="every">
+              {{range .StopEveryOpts}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+              {{end}}
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div>
             <label for="start">Start</label>
             <input id="start" name="start" type="text" value="{{.Filters.Start}}" placeholder="City, motorway junction, postcode...">
           </div>
@@ -99,6 +110,26 @@
         <div class="error">{{.RouteError}}</div>
       {{end}}
     </div>
+
+    {{if and .Route.Geometry .StopEvery}}
+    <div class="card">
+      <h2>Itinerary</h2>
+      {{if .Itinerary}}
+      <ul class="itinerary">
+        {{range .Itinerary}}
+        {{if .Gap}}
+        <li class="gap"><strong>No suitable stop around {{hm .Target}}</strong> <span class="small">nothing that meets your preferences within {{hm $.StopSlack}} either side</span></li>
+        {{else}}
+        <li><strong>Stop {{.Number}}: {{hm .At}}</strong>, {{printf "%.0f km" .Service.AlongKM}} &middot; <a href="{{.Service.MSOURL}}" target="_blank" rel="noreferrer noopener">{{.Service.Name}}</a> {{range .Service.Reasons}}<span class="badge">{{.}}</span> {{end}}</li>
+        {{end}}
+        {{end}}
+      </ul>
+      {{else}}
+      <p>No stops needed: the whole drive is about {{hm .Route.Time}}.</p>
+      {{end}}
+      <p class="small">Times assume a steady average speed over the whole route, and don't include time spent at the stops.</p>
+    </div>
+    {{end}}
 
     {{if ne .RouteGeometryJS "null"}}
     <div class="card">
@@ -141,7 +172,7 @@
             {{if $.Route.Geometry}}
             <td>{{printf "%.0f km" .AlongKM}}</td>
             <td>{{if .OnRoute}}On route{{else}}{{printf "~%.1f km" .DetourKM}}{{end}}</td>
-            <td>#{{.Rank}}</td>
+            <td>#{{.Rank}}{{with index $.StopNumbers .Slug}} <span class="badge">Stop {{.}}</span>{{end}}</td>
             <td>{{range .Reasons}}<span class="badge">{{.}}</span> {{end}}</td>
             {{end}}
             <td>{{.Operator}}</td>

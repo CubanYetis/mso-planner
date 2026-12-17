@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BigRedS/mso-planner/internal/geo"
 	"github.com/BigRedS/mso-planner/internal/models"
@@ -32,18 +33,24 @@ func TestTemplateRenders(t *testing.T) {
 }
 
 func TestParsePreferences(t *testing.T) {
+	const d = defaultStopEvery // what a missing or unrecognised "every" means
 	tests := []struct {
 		name  string
 		query string
 		want  planner.Preferences
 	}{
-		{"nothing set", "", planner.Preferences{}},
-		{"form selects", "fuel=require&ev=prefer&dog=any", planner.Preferences{Fuel: planner.Require, EV: planner.Prefer}},
-		{"dog walk", "dog=prefer", planner.Preferences{DogWalk: planner.Prefer}},
-		{"old checkbox links mean require", "fuel=on&ev=1", planner.Preferences{Fuel: planner.Require, EV: planner.Require}},
-		{"other values mean don't care", "fuel=yes&ev=0&dog=REQUIRE", planner.Preferences{}},
-		{"detour ticked", "detour=on", planner.Preferences{Detour: true}},
-		{"detour other values", "detour=off", planner.Preferences{}},
+		{"nothing set", "", planner.Preferences{StopEvery: d}},
+		{"form selects", "fuel=require&ev=prefer&dog=any", planner.Preferences{Fuel: planner.Require, EV: planner.Prefer, StopEvery: d}},
+		{"dog walk", "dog=prefer", planner.Preferences{DogWalk: planner.Prefer, StopEvery: d}},
+		{"old checkbox links mean require", "fuel=on&ev=1", planner.Preferences{Fuel: planner.Require, EV: planner.Require, StopEvery: d}},
+		{"other values mean don't care", "fuel=yes&ev=0&dog=REQUIRE", planner.Preferences{StopEvery: d}},
+		{"detour ticked", "detour=on", planner.Preferences{Detour: true, StopEvery: d}},
+		{"detour other values", "detour=off", planner.Preferences{StopEvery: d}},
+		{"stop every 90 minutes", "every=90", planner.Preferences{StopEvery: 90 * time.Minute}},
+		{"stop every 3 hours", "every=180", planner.Preferences{StopEvery: 3 * time.Hour}},
+		{"no schedule", "every=off", planner.Preferences{}},
+		{"interval not offered gets the default", "every=7", planner.Preferences{StopEvery: d}},
+		{"junk interval gets the default", "every=soon", planner.Preferences{StopEvery: d}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,27 +68,146 @@ func TestParsePreferences(t *testing.T) {
 // TestTemplateKeepsPreferences checks the form re-renders with the
 // preferences that produced the results, so a second search keeps them.
 func TestTemplateKeepsPreferences(t *testing.T) {
-	var buf bytes.Buffer
-	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true}
-	if err := templates.ExecuteTemplate(&buf, "index.html", dashboardData{PrefControls: prefControls(prefs), Detour: prefs.Detour}); err != nil {
-		t.Fatal(err)
-	}
+	for _, prefs := range []planner.Preferences{
+		{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, StopEvery: 90 * time.Minute},
+		{Fuel: planner.Prefer, StopEvery: 0}, // schedule turned off
+	} {
+		var buf bytes.Buffer
+		data := dashboardData{
+			PrefControls:  prefControls(prefs),
+			Detour:        prefs.Detour,
+			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
+		}
+		if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+			t.Fatal(err)
+		}
 
-	// Round trip: read back which option each select has selected, and
-	// parse that as if the form were submitted.
-	selected := regexp.MustCompile(`(?s)<select id="pref-\w+" name="(\w+)">.*?(?:<option value="(\w+)" selected>|</select>)`)
-	q := url.Values{}
-	for _, m := range selected.FindAllStringSubmatch(buf.String(), -1) {
-		if m[2] != "" {
-			q.Set(m[1], m[2])
+		// Round trip: read back which option each select has selected, and
+		// parse that as if the form were submitted.
+		selected := regexp.MustCompile(`(?s)<select id="[\w-]+" name="(\w+)">.*?(?:<option value="(\w+)" selected>|</select>)`)
+		q := url.Values{}
+		for _, m := range selected.FindAllStringSubmatch(buf.String(), -1) {
+			if m[2] != "" {
+				q.Set(m[1], m[2])
+			}
+		}
+		// A ticked checkbox submits "on".
+		if regexp.MustCompile(`<input id="detour" name="detour" type="checkbox" checked>`).MatchString(buf.String()) {
+			q.Set("detour", "on")
+		}
+		if got := parsePreferences(q); got != prefs {
+			t.Errorf("form re-submits as %+v, want %+v (selected: %v)", got, prefs, q)
 		}
 	}
-	// A ticked checkbox submits "on".
-	if regexp.MustCompile(`<input id="detour" name="detour" type="checkbox" checked>`).MatchString(buf.String()) {
-		q.Set("detour", "on")
+}
+
+func TestFormatHM(t *testing.T) {
+	tests := map[time.Duration]string{
+		45 * time.Minute:             "45m",
+		2 * time.Hour:                "2h",
+		90 * time.Minute:             "1h30",
+		2*time.Hour + 5*time.Minute:  "2h05",
+		2*time.Hour + 59*time.Second: "2h01", // rounds to the minute
+		0:                            "0m",
 	}
-	if got := parsePreferences(q); got != prefs {
-		t.Errorf("form re-submits as %+v, want %+v (selected: %v)", got, prefs, q)
+	for d, want := range tests {
+		if got := formatHM(d); got != want {
+			t.Errorf("formatHM(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+// TestSelectServicesSchedule checks the itinerary is planned from every
+// ranked stop, not just those the limit keeps, and that the stops it picks
+// stay in the table even when they rank below the limit.
+func TestSelectServicesSchedule(t *testing.T) {
+	// 600 km due east in 6 h: 100 km/h. Every service is on the route.
+	route := routeData{
+		Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 52, Lon: 7.78}},
+		Distance: 600_000,
+		Duration: 6 * 3600,
+	}
+	lon := func(km float64) float64 { return -1 + km/600*8.78 }
+	listed := []models.ServiceArea{
+		{Slug: "best-early", Latitude: 52.001, Longitude: lon(50), MSOrating: 5},
+		{Slug: "good-early", Latitude: 52.001, Longitude: lon(60), MSOrating: 4},
+		{Slug: "only-at-2h", Latitude: 52.001, Longitude: lon(200), MSOrating: 1},
+	}
+	rows, itinerary := selectServices(listed, route, planner.Preferences{StopEvery: 2 * time.Hour}, 1)
+
+	var stops []string
+	for _, st := range itinerary {
+		if st.Gap {
+			stops = append(stops, "gap")
+			continue
+		}
+		stops = append(stops, st.Service.Slug)
+	}
+	if want := []string{"only-at-2h", "gap"}; !reflect.DeepEqual(stops, want) {
+		t.Errorf("itinerary = %v, want %v", stops, want)
+	}
+
+	var slugs []string
+	for _, s := range rows {
+		slugs = append(slugs, s.Slug)
+	}
+	if want := []string{"best-early", "only-at-2h"}; !reflect.DeepEqual(slugs, want) {
+		t.Errorf("rows = %v, want %v (best-ranked, plus the scheduled stop)", slugs, want)
+	}
+}
+
+// TestTemplateShowsItinerary checks the itinerary card shows numbered
+// stops, gaps, and the short-trip message, and that table rows are marked.
+func TestTemplateShowsItinerary(t *testing.T) {
+	route := routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}, Duration: 5 * 3600}
+	chosen := planner.RouteService{ServiceArea: models.ServiceArea{Slug: "chosen", Name: "Chosen Services"}, Rank: 4, Reasons: []string{"Dog walk"}}
+	rows, numbers := numberStops([]planner.Stop{
+		{Target: 2 * time.Hour, At: 105 * time.Minute, Service: chosen},
+		{Target: 225 * time.Minute, At: 225 * time.Minute, Gap: true},
+	})
+	data := dashboardData{
+		Route:       route,
+		StopEvery:   2 * time.Hour,
+		StopSlack:   30 * time.Minute,
+		Itinerary:   rows,
+		StopNumbers: numbers,
+		Services:    []planner.RouteService{chosen},
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"<strong>Stop 1: 1h45</strong>",
+		"Chosen Services</a>",
+		"No suitable stop around 3h45",
+		"within 30m either side",
+		`<td>#4 <span class="badge">Stop 1</span></td>`,
+	} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+
+	// A route too short to need a stop says so rather than showing nothing.
+	buf.Reset()
+	data.Itinerary, data.StopNumbers = nil, nil
+	data.Route.Duration = 90 * 60
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "No stops needed: the whole drive is about 1h30.") {
+		t.Error("missing short-trip message")
+	}
+
+	// No schedule wanted: no card at all.
+	buf.Reset()
+	data.StopEvery = 0
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "<h2>Itinerary</h2>") {
+		t.Error("itinerary card shown with no schedule wanted")
 	}
 }
 
@@ -138,7 +264,7 @@ func TestSelectServicesLimitKeepsBestRanked(t *testing.T) {
 		{Slug: "middle", Latitude: 52.001, Longitude: -0.5, MSOrating: 5},
 		{Slug: "last", Latitude: 52.001, Longitude: -0.2, MSOrating: 4},
 	}
-	got := selectServices(listed, route, planner.Preferences{}, 2)
+	got, _ := selectServices(listed, routeData{Geometry: route}, planner.Preferences{}, 2)
 	var slugs []string
 	for _, s := range got {
 		slugs = append(slugs, s.Slug)
@@ -156,7 +282,7 @@ func TestSelectServicesLimitAfterFilter(t *testing.T) {
 		{Slug: "a-no-dog"},
 		{Slug: "b-dog", Facilities: models.Facilities{DogFriendly: true}},
 	}
-	got := selectServices(listed, nil, planner.Preferences{DogWalk: planner.Require}, 1)
+	got, _ := selectServices(listed, routeData{}, planner.Preferences{DogWalk: planner.Require}, 1)
 	if len(got) != 1 || got[0].Slug != "b-dog" {
 		t.Errorf("got %+v, want just b-dog", got)
 	}
@@ -170,10 +296,10 @@ func TestSelectServicesLimitAfterDetour(t *testing.T) {
 		{Slug: "off-route", Latitude: 52.03, Longitude: -0.5, MSOrating: 5}, // ~3 km off
 		{Slug: "on-route", Latitude: 52.001, Longitude: -0.4, MSOrating: 1},
 	}
-	if got := selectServices(listed, route, planner.Preferences{}, 1); len(got) != 1 || got[0].Slug != "on-route" {
+	if got, _ := selectServices(listed, routeData{Geometry: route}, planner.Preferences{}, 1); len(got) != 1 || got[0].Slug != "on-route" {
 		t.Errorf("detour off: got %+v, want just on-route", got)
 	}
-	if got := selectServices(listed, route, planner.Preferences{Detour: true}, 1); len(got) != 1 || got[0].Slug != "off-route" {
+	if got, _ := selectServices(listed, routeData{Geometry: route}, planner.Preferences{Detour: true}, 1); len(got) != 1 || got[0].Slug != "off-route" {
 		t.Errorf("detour on: got %+v, want just off-route (better rated)", got)
 	}
 }

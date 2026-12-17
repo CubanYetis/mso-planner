@@ -44,6 +44,7 @@ var templates = template.Must(template.New("dashboard").Funcs(template.FuncMap{
 		}
 		return "No"
 	},
+	"hm": formatHM,
 }).ParseFS(templatesFS, "templates/*.html"))
 
 // maxListLimit is the most services ListServices will return; it matches the
@@ -73,6 +74,11 @@ type routeData struct {
 	DurationHrs float64
 }
 
+// Time is the route's driving time, as OSRM estimated it.
+func (r routeData) Time() time.Duration {
+	return time.Duration(r.Duration * float64(time.Second))
+}
+
 type dashboardData struct {
 	Total           int
 	WithFuel        int
@@ -80,6 +86,11 @@ type dashboardData struct {
 	Filters         dashboardFilters
 	PrefControls    []prefControl
 	Detour          bool
+	StopEvery       time.Duration
+	StopEveryOpts   []option
+	StopSlack       time.Duration // how far either side of a target a stop may be
+	Itinerary       []itineraryRow
+	StopNumbers     map[string]int // slug -> stop number, to mark table rows
 	Services        []planner.RouteService
 	Error           string
 	Route           routeData
@@ -226,7 +237,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			return
 		}
 
-		services := selectServices(listed, route.Geometry, prefs, filters.Limit)
+		services, itinerary := selectServices(listed, route, prefs, filters.Limit)
+		rows, stopNumbers := numberStops(itinerary)
 
 		routeJSON := template.JS("null")
 		if len(route.Geometry) > 0 {
@@ -243,6 +255,11 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			Filters:         filters,
 			PrefControls:    prefControls(prefs),
 			Detour:          prefs.Detour,
+			StopEvery:       prefs.StopEvery,
+			StopEveryOpts:   stopEveryOptions(prefs.StopEvery),
+			StopSlack:       planner.ScheduleSlack(prefs.StopEvery),
+			Itinerary:       rows,
+			StopNumbers:     stopNumbers,
 			Services:        services,
 			Route:           route,
 			RouteGeometryJS: routeJSON,
@@ -296,6 +313,97 @@ func parsePreferences(query url.Values) planner.Preferences {
 		EV:      parseWant(query.Get("ev")),
 		DogWalk: parseWant(query.Get("dog")),
 		Detour:  query.Get("detour") == "on",
+
+		StopEvery: parseStopEvery(query.Get("every")),
+	}
+}
+
+// stopEveryChoices are the intervals the form offers. Free entry would need
+// validating; a short list can't be wrong.
+var stopEveryChoices = []time.Duration{
+	time.Hour,
+	90 * time.Minute,
+	2 * time.Hour,
+	150 * time.Minute,
+	3 * time.Hour,
+}
+
+const defaultStopEvery = 2 * time.Hour
+
+// parseStopEvery reads the "every" select: minutes from stopEveryChoices, or
+// "off" for no schedule. Anything else, including a missing value, gets the
+// default, so a schedule is planned unless the traveller turns it off.
+func parseStopEvery(v string) time.Duration {
+	if v == "off" {
+		return 0
+	}
+	minutes, err := strconv.Atoi(v)
+	if err != nil {
+		return defaultStopEvery
+	}
+	for _, d := range stopEveryChoices {
+		if d == time.Duration(minutes)*time.Minute {
+			return d
+		}
+	}
+	return defaultStopEvery
+}
+
+// option is one <option> of a select built in Go rather than the template.
+type option struct {
+	Value    string
+	Label    string
+	Selected bool
+}
+
+func stopEveryOptions(current time.Duration) []option {
+	opts := []option{{Value: "off", Label: "No schedule", Selected: current == 0}}
+	for _, d := range stopEveryChoices {
+		opts = append(opts, option{
+			Value:    strconv.Itoa(int(d.Minutes())),
+			Label:    formatHM(d),
+			Selected: d == current,
+		})
+	}
+	return opts
+}
+
+// itineraryRow is a planned stop with its number for display; gaps aren't
+// stops, so they get no number.
+type itineraryRow struct {
+	planner.Stop
+	Number int
+}
+
+// numberStops numbers the chosen stops 1, 2, 3... and maps each chosen
+// service's slug to its number, so the table can mark it.
+func numberStops(itinerary []planner.Stop) ([]itineraryRow, map[string]int) {
+	rows := make([]itineraryRow, len(itinerary))
+	numbers := map[string]int{}
+	n := 0
+	for i, st := range itinerary {
+		rows[i] = itineraryRow{Stop: st}
+		if !st.Gap {
+			n++
+			rows[i].Number = n
+			numbers[st.Service.Slug] = n
+		}
+	}
+	return rows, numbers
+}
+
+// formatHM writes a duration as drivers say it: "45m", "2h", "1h30".
+func formatHM(d time.Duration) string {
+	d = d.Round(time.Minute)
+	h := int(d.Hours())
+	m := int(d.Minutes()) % 60
+	switch {
+	case h == 0:
+		return fmt.Sprintf("%dm", m)
+	case m == 0:
+		return fmt.Sprintf("%dh", h)
+	default:
+		return fmt.Sprintf("%dh%02d", h, m)
 	}
 }
 
@@ -359,24 +467,36 @@ func renderTemplate(w http.ResponseWriter, data dashboardData) {
 // geocoded here, while a user waits; services without coordinates simply don't
 // appear. The survivors are ranked and the limit keeps the best-ranked, still
 // in journey order. Without a route, the first limit survivors are kept.
-func selectServices(listed []models.ServiceArea, geometry []geo.Point, prefs planner.Preferences, limit int) []planner.RouteService {
-	if len(geometry) == 0 {
+//
+// The itinerary is planned from every ranked survivor, before the limit, and
+// the stops it chooses are always kept in the table so it can point at them.
+func selectServices(listed []models.ServiceArea, route routeData, prefs planner.Preferences, limit int) ([]planner.RouteService, []planner.Stop) {
+	if len(route.Geometry) == 0 {
 		services := planner.Filter(wrapServices(listed), prefs)
 		if len(services) > limit {
 			services = services[:limit]
 		}
-		return services
+		return services, nil
 	}
 
-	services := planner.Rank(planner.Filter(planner.ServicesNearRoute(listed, geometry), prefs), prefs)
-	var best []planner.RouteService
-	for _, s := range services {
-		// Ranks are distinct, 1..len, so this keeps exactly limit of them.
-		if s.Rank <= limit {
-			best = append(best, s)
+	services := planner.Rank(planner.Filter(planner.ServicesNearRoute(listed, route.Geometry), prefs), prefs)
+	itinerary := planner.Schedule(services, route.Distance, route.Time(), prefs.StopEvery)
+
+	scheduled := map[string]bool{}
+	for _, st := range itinerary {
+		if !st.Gap {
+			scheduled[st.Service.Slug] = true
 		}
 	}
-	return best
+	var rows []planner.RouteService
+	for _, s := range services {
+		// Ranks are distinct, 1..len, so this keeps exactly limit of them,
+		// plus any scheduled stops ranked below that.
+		if s.Rank <= limit || scheduled[s.Slug] {
+			rows = append(rows, s)
+		}
+	}
+	return rows, itinerary
 }
 
 // wrapServices lists services without route positions, for when no route
