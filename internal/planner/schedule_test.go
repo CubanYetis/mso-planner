@@ -117,28 +117,31 @@ func TestSchedule(t *testing.T) {
 }
 
 func TestFinalLeg(t *testing.T) {
-	stop := func(at time.Duration) Stop { return Stop{At: at, Service: at60} }
+	// On the test route 100 km is 1 h, so a stop at 200 km is reached at 2h.
+	stop := func(km float64) Stop {
+		return Stop{At: time.Duration(km / 100 * float64(time.Hour)), Service: at("s", km, 1)}
+	}
 	gap := func(at time.Duration) Stop { return Stop{At: at, Gap: true} }
 	tests := []struct {
-		name  string
-		stops []Stop
-		want  time.Duration
+		name     string
+		stops    []Stop
+		wantTime time.Duration
+		wantKM   float64
 	}{
-		{"no stops: the whole drive", nil, 6 * time.Hour},
-		{"from the last stop", []Stop{stop(2 * time.Hour), stop(4 * time.Hour)}, 2 * time.Hour},
-		{"a trailing gap doesn't count", []Stop{stop(time.Hour), gap(3 * time.Hour)}, 5 * time.Hour},
-		{"only gaps: from departure", []Stop{gap(2 * time.Hour), gap(4 * time.Hour)}, 6 * time.Hour},
+		{"no stops: the whole drive", nil, 6 * time.Hour, 600},
+		{"from the last stop", []Stop{stop(200), stop(400)}, 2 * time.Hour, 200},
+		{"a trailing gap doesn't count", []Stop{stop(100), gap(3 * time.Hour)}, 5 * time.Hour, 500},
+		{"only gaps: from departure", []Stop{gap(2 * time.Hour), gap(4 * time.Hour)}, 6 * time.Hour, 600},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := FinalLeg(tt.stops, 6*time.Hour); got != tt.want {
-				t.Errorf("got %v, want %v", got, tt.want)
+			gotTime, gotMeters := FinalLeg(tt.stops, testRouteMeters, testRouteTime)
+			if gotTime != tt.wantTime || gotMeters != tt.wantKM*1000 {
+				t.Errorf("got %v, %.0f km; want %v, %.0f km", gotTime, gotMeters/1000, tt.wantTime, tt.wantKM)
 			}
 		})
 	}
 }
-
-var at60 = at("s", 60, 1)
 
 // TestScheduleNeverDrivesTooLong checks the promise the window makes: on a
 // route with a service every 10 km, no two consecutive stops (or departure

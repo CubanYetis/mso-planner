@@ -98,8 +98,8 @@ type pageData struct {
 	StopEveryOpts []option
 	StopSlack     time.Duration // how far either side of a target a stop may be
 	Itinerary     []itineraryRow
-	FinalLeg      time.Duration  // last stop (or departure) to destination
-	FinalLegFrom  string         // "Stop 2", or "departure"
+	FinalLeg      time.Duration // last stop (or departure) to destination
+	FinalLegKM    float64
 	StopNumbers   map[string]int // slug -> stop number, to mark table rows
 	Services      []planner.RouteService
 	Error         string
@@ -269,6 +269,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 
 		services, itinerary := selectServices(listed, route, prefs, filters.Limit)
 		rows, stopNumbers := numberStops(itinerary)
+		finalLeg, finalLegMeters := planner.FinalLeg(itinerary, route.Distance, route.Time())
 		var points []mapPoint
 		if len(route.Geometry) > 0 {
 			points = mapPoints(services, stopNumbers, itinerary)
@@ -283,8 +284,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router) http.HandlerFu
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
 			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
 			Itinerary:     rows,
-			FinalLeg:      planner.FinalLeg(itinerary, route.Time()),
-			FinalLegFrom:  finalLegFrom(rows),
+			FinalLeg:      finalLeg,
+			FinalLegKM:    finalLegMeters / 1000,
 			StopNumbers:   stopNumbers,
 			Services:      services,
 			Route:         route,
@@ -422,18 +423,6 @@ func numberStops(itinerary []planner.Stop) ([]itineraryRow, map[string]int) {
 		}
 	}
 	return rows, numbers
-}
-
-// finalLegFrom names where the final leg starts: the last numbered stop,
-// or departure if there are none. Gaps aren't stops, so they're skipped.
-func finalLegFrom(rows []itineraryRow) string {
-	from := "departure"
-	for _, row := range rows {
-		if row.Number > 0 {
-			from = fmt.Sprintf("Stop %d", row.Number)
-		}
-	}
-	return from
 }
 
 // formatHM writes a duration as drivers say it: "45m", "2h", "1h30".

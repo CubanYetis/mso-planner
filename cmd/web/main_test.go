@@ -168,14 +168,14 @@ func TestTemplateShowsItinerary(t *testing.T) {
 	route.End = "Journey's End, Shire"
 	route.DistanceKM = 480
 	data := pageData{
-		Route:        route,
-		StopEvery:    2 * time.Hour,
-		StopSlack:    30 * time.Minute,
-		Itinerary:    rows,
-		StopNumbers:  numbers,
-		Services:     []planner.RouteService{chosen},
-		FinalLeg:     3*time.Hour + 15*time.Minute,
-		FinalLegFrom: finalLegFrom(rows),
+		Route:       route,
+		StopEvery:   2 * time.Hour,
+		StopSlack:   30 * time.Minute,
+		Itinerary:   rows,
+		StopNumbers: numbers,
+		Services:    []planner.RouteService{chosen},
+		FinalLeg:    3*time.Hour + 15*time.Minute,
+		FinalLegKM:  312,
 	}
 	var buf bytes.Buffer
 	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
@@ -187,8 +187,7 @@ func TestTemplateShowsItinerary(t *testing.T) {
 		"No suitable stop around 3h45",
 		"within 30m either side",
 		`<td>#4 <span class="badge">Stop 1</span></td>`,
-		"<strong>Destination: 5h</strong>, 480 km<br>Journey&#39;s End, Shire",
-		"Final leg 3h15, from Stop 1",
+		"<strong>Destination: 3h15</strong>, 312 km<br>Journey&#39;s End, Shire</li>",
 	} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %s", want)
@@ -469,28 +468,5 @@ func TestTemplateShowsPlacesAndAlternatives(t *testing.T) {
 	}
 	if strings.Count(page, "Not this?") != 1 {
 		t.Errorf("want exactly one 'Not this?' (only To has alternatives)")
-	}
-}
-
-func TestFinalLegFrom(t *testing.T) {
-	stop := planner.Stop{}
-	gap := planner.Stop{Gap: true}
-	tests := []struct {
-		name  string
-		stops []planner.Stop
-		want  string
-	}{
-		{"no stops", nil, "departure"},
-		{"only gaps", []planner.Stop{gap, gap}, "departure"},
-		{"last stop", []planner.Stop{stop, stop}, "Stop 2"},
-		{"trailing gap is skipped", []planner.Stop{stop, gap}, "Stop 1"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rows, _ := numberStops(tt.stops)
-			if got := finalLegFrom(rows); got != tt.want {
-				t.Errorf("got %q, want %q", got, tt.want)
-			}
-		})
 	}
 }

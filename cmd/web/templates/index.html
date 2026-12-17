@@ -155,7 +155,7 @@
           <li><button type="button" class="stop-link" data-stop="{{.Number}}">Stop {{.Number}}: {{hm .At}}</button>, {{printf "%.0f km" .Service.AlongKM}}<br><a href="{{.Service.MSOURL}}" target="_blank" rel="noreferrer noopener">{{.Service.Name}}</a> {{range .Service.Reasons}}<span class="badge">{{.}}</span> {{end}}</li>
           {{end}}
           {{end}}
-          <li class="destination"><strong>Destination: {{hm .Route.Time}}</strong>, {{printf "%.0f km" .Route.DistanceKM}}<br>{{.Route.End}}<br><span class="small">Final leg {{hm .FinalLeg}}, from {{.FinalLegFrom}}</span></li>
+          <li class="destination"><strong>Destination: {{hm .FinalLeg}}</strong>, {{printf "%.0f km" .FinalLegKM}}<br>{{.Route.End}}</li>
         </ul>
         {{else}}
         <p>No stops needed: the whole drive is about {{hm .Route.Time}}.</p>

@@ -52,16 +52,16 @@ func Schedule(services []RouteService, routeMeters float64, routeTime, every tim
 	}
 }
 
-// FinalLeg is how long the drive from the last chosen stop (or from
-// departure, if none) to the destination is. Gaps don't count: nobody
-// stopped there.
-func FinalLeg(stops []Stop, routeTime time.Duration) time.Duration {
+// FinalLeg is the drive from the last chosen stop (or from departure, if
+// none) to the destination: how long it takes and how far it is. Gaps don't
+// count: nobody stopped there.
+func FinalLeg(stops []Stop, routeMeters float64, routeTime time.Duration) (time.Duration, float64) {
 	for i := len(stops) - 1; i >= 0; i-- {
 		if !stops[i].Gap {
-			return routeTime - stops[i].At
+			return routeTime - stops[i].At, routeMeters - stops[i].Service.AlongMeters
 		}
 	}
-	return routeTime
+	return routeTime, routeMeters
 }
 
 // ScheduleSlack is how far either side of its target a stop may be.
