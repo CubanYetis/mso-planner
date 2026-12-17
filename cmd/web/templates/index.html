@@ -46,6 +46,10 @@
     .multi-group { padding: 8px 12px 2px; font-size: 0.8rem; font-weight: 700; color: var(--grey); text-transform: uppercase; }
     .mode-pick { display: grid; grid-template-columns: auto 1fr; gap: 6px; }
     .mode-pick select { width: auto; }
+    /* Food & coffee and Operator each get their own row, the control the
+       width of one select above, with room beside it for a note. */
+    .option-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; align-items: end; }
+    .option-line > .small { padding-bottom: 10px; }
 
     /* Route: itinerary beside the map, stacked on narrow screens. */
     .route { display: grid; grid-template-columns: minmax(280px, 1fr) 2fr; gap: 20px; margin-bottom: 20px; }
@@ -71,6 +75,8 @@
     @media (max-width: 800px) {
       .search, .options-grid { grid-template-columns: 1fr; }
       .options-grid .wide { grid-column: auto; }
+      .option-line { grid-template-columns: 1fr; }
+      .option-line > .small { padding-bottom: 0; }
       .route { grid-template-columns: 1fr; }
       #route-map { min-height: 340px; }
     }
@@ -124,36 +130,41 @@
             </select>
           </div>
           {{end}}
-          <div class="wide">
-            <label><input id="detour" name="detour" type="checkbox"{{if .Detour}} checked{{end}}>Include stops off the route</label>
-            <span class="small">Up to 5 km away; the detour shown is a rough there-and-back.</span>
-          </div>
-          <div>
-            <label>Food &amp; coffee</label>
-            <details class="multi">
-              <summary>{{if .Brands}}{{join .Brands " or "}}{{else}}Any{{end}}</summary>
-              <div class="multi-list">
-                {{range .BrandGroups}}<div class="multi-group">{{.Name}}</div>
-                {{range .Options}}<label class="check"><input type="checkbox" name="brand" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
-                {{end}}{{end}}
-              </div>
-            </details>
-          </div>
-          <div>
-            <label>Operator</label>
-            <div class="mode-pick">
-              <select name="operator_mode" aria-label="Avoid or only these operators">
-                <option value="avoid"{{if .Filters.AvoidOperators}} selected{{end}}>Avoid</option>
-                <option value="only"{{if not .Filters.AvoidOperators}} selected{{end}}>Only</option>
-              </select>
+          <div class="wide option-line">
+            <div>
+              <label>Food &amp; coffee</label>
               <details class="multi">
-                <summary>{{if .Filters.Operators}}{{join .Filters.Operators ", "}}{{else}}None{{end}}</summary>
+                <summary>{{if .Brands}}{{join .Brands " or "}}{{else}}Any{{end}}</summary>
                 <div class="multi-list">
-                  {{range .OperatorOpts}}<label class="check"><input type="checkbox" name="operator" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
-                  {{end}}
+                  {{range .BrandGroups}}<div class="multi-group">{{.Name}}</div>
+                  {{range .Options}}<label class="check"><input type="checkbox" name="brand" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
+                  {{end}}{{end}}
                 </div>
               </details>
             </div>
+            <span class="small">Matches services with any of the ticked brands, not all of them.</span>
+          </div>
+          <div class="wide option-line">
+            <div>
+              <label>Operator</label>
+              <div class="mode-pick">
+                <select name="operator_mode" aria-label="Avoid or only these operators">
+                  <option value="avoid"{{if .Filters.AvoidOperators}} selected{{end}}>Avoid</option>
+                  <option value="only"{{if not .Filters.AvoidOperators}} selected{{end}}>Only</option>
+                </select>
+                <details class="multi">
+                  <summary>{{if .Filters.Operators}}{{join .Filters.Operators ", "}}{{else}}None{{end}}</summary>
+                  <div class="multi-list">
+                    {{range .OperatorOpts}}<label class="check"><input type="checkbox" name="operator" value="{{.Value}}"{{if .Selected}} checked{{end}}>{{.Label}}</label>
+                    {{end}}
+                  </div>
+                </details>
+              </div>
+            </div>
+          </div>
+          <div class="wide">
+            <label><input id="detour" name="detour" type="checkbox"{{if .Detour}} checked{{end}}>Include stops off the route</label>
+            <span class="small">Up to 5 km away; the detour shown is a rough there-and-back.</span>
           </div>
         </div>
       </details>

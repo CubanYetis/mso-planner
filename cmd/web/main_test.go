@@ -614,3 +614,34 @@ func TestTemplateKeepsBrandsAndOperatorMode(t *testing.T) {
 		}
 	}
 }
+
+// TestOptionsOrder pins the Options layout: facility selects, then Food &
+// coffee (with its any-not-all note), then Operator on its own row with its
+// Avoid/Only switch, then the detour checkbox last.
+func TestOptionsOrder(t *testing.T) {
+	var buf bytes.Buffer
+	data := pageData{PrefControls: prefControls(planner.Preferences{}), BrandGroups: brandGroups(nil)}
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	page := buf.String()
+	order := []string{
+		`name="dog"`,
+		`<label>Food &amp; coffee</label>`,
+		"any of the ticked brands, not all of them",
+		`<label>Operator</label>`,
+		`name="operator_mode"`,
+		`name="detour"`,
+	}
+	last := -1
+	for _, s := range order {
+		i := strings.Index(page, s)
+		if i < 0 {
+			t.Fatalf("missing %s", s)
+		}
+		if i < last {
+			t.Errorf("%s is out of order", s)
+		}
+		last = i
+	}
+}
