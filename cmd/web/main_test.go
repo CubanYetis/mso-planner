@@ -719,3 +719,40 @@ func TestReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRobotsTxt(t *testing.T) {
+	rec := httptest.NewRecorder()
+	robotsTxt(rec, httptest.NewRequest("GET", "/robots.txt", nil))
+	if got := rec.Body.String(); got != "User-agent: *\nDisallow: /\n" {
+		t.Errorf("robots.txt = %q", got)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", ct)
+	}
+}
+
+// TestPageCreditsSourcesAndTurnsAwayCrawlers checks every page, with or
+// without a route, carries the attribution the data sources ask for and
+// the robots tag.
+func TestPageCreditsSourcesAndTurnsAwayCrawlers(t *testing.T) {
+	for name, data := range map[string]pageData{
+		"no route":   {},
+		"with route": {Route: routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}}},
+	} {
+		var buf bytes.Buffer
+		if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`<meta name="robots" content="noindex, nofollow">`,
+			`href="https://motorwayservices.uk">Motorway Services Online</a>`,
+			`href="https://nominatim.org">Nominatim</a>`,
+			`href="https://project-osrm.org">OSRM</a>`,
+			`OpenStreetMap contributors</a>`,
+		} {
+			if !strings.Contains(buf.String(), want) {
+				t.Errorf("%s: missing %s", name, want)
+			}
+		}
+	}
+}

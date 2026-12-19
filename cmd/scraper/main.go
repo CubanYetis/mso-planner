@@ -33,6 +33,10 @@ import (
 )
 
 // main configures the database and geocoder, then runs the scraper.
+// scraperGeocodeInterval is the gap between the scraper's Nominatim
+// requests: 4 a minute, Nominatim's limit for scheduled scripts.
+const scraperGeocodeInterval = 15 * time.Second
+
 func main() {
 	log.SetFlags(log.Ltime | log.Lshortfile)
 
@@ -45,6 +49,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Nominatim limits scripts that run at regular intervals (as this one
+	// does, weekly) to 4 requests a minute. Most services are already in
+	// geocode_cache after the first run, so this mainly slows that first one.
+	// It also leaves the web UI, which shares the IP, nearly all of the
+	// one-a-second allowance.
+	geoCfg.MinInterval = scraperGeocodeInterval
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
