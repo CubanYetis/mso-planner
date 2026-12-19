@@ -1,10 +1,20 @@
-# Weekly full scrape. MSO changes slowly, and the scraper is deliberately
-# slow (2-4 hours) to be polite to it; more often would just be impolite.
+# Full scrape of MSO, weekly once switched on. MSO changes slowly, and the
+# scraper is deliberately slow (2-4 hours) to be polite to it; more often
+# would just be impolite.
+#
+# Suspended until MSO are happy for it to run every week. Meanwhile, run it
+# by hand (the first run also creates the schema):
+#
+#   kubectl -n mso-planner create job --from=cronjob/scraper populate
+#   kubectl -n mso-planner logs -f job/populate
+#
+# To schedule it, set suspend: false and re-apply.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: scraper
 spec:
+  suspend: true
   schedule: "0 3 * * 1"
   timeZone: Europe/London
   concurrencyPolicy: Forbid
@@ -28,9 +38,21 @@ spec:
             - name: scraper
               image: ghcr.io/cubanyetis/mso-planner-scraper
               imagePullPolicy: Always
-              envFrom:
-                - secretRef:
-                    name: mso-planner-secret
+              # Connects as mso, which owns the schema: the scraper runs the
+              # migrations. Only the keys it needs, as for the web.
+              env:
+                - name: MSO_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: mso-planner-secret
+                      key: MSO_DB_PASSWORD
+                - name: MSO_DB_DSN
+                  value: postgres://mso:$(MSO_DB_PASSWORD)@db:5432/mso?sslmode=disable
+                - name: MSO_CONTACT
+                  valueFrom:
+                    secretKeyRef:
+                      name: mso-planner-secret
+                      key: MSO_CONTACT
               resources:
                 requests:
                   cpu: 50m

@@ -39,10 +39,55 @@ type Geocoder struct {
 	userAgent   string
 	minInterval time.Duration
 	http        *http.Client
-	cache       *db.Pool // nil disables caching
+	// cache holds results in Postgres. When it's nil (the web UI in
+	// read-only mode, with no write access to the database), Search keeps
+	// its results in memory instead; Geocode doesn't cache at all.
+	cache *db.Pool
 
 	mu   sync.Mutex
 	last time.Time // when the last upstream request was allowed to start
+
+	memMu sync.Mutex // separate from mu, so cache lookups never wait on the rate limiter
+	mem   map[string]memPlaces
+}
+
+// memPlaces is one in-memory cached place search.
+type memPlaces struct {
+	places    []Place
+	fetchedAt time.Time
+}
+
+// maxMemPlaces caps the in-memory place cache, so a public search box can't
+// grow it without bound. Plenty for a few people trying the planner out.
+const maxMemPlaces = 2000
+
+// memGet returns a fresh in-memory place search for key.
+func (g *Geocoder) memGet(key string) ([]Place, bool) {
+	g.memMu.Lock()
+	defer g.memMu.Unlock()
+	e, ok := g.mem[key]
+	if !ok || !fresh(len(e.places), e.fetchedAt, time.Now()) {
+		return nil, false
+	}
+	return e.places, true
+}
+
+// memPut stores a place search in memory. When the cache is full it drops
+// one entry to make room: map iteration order is effectively random, so
+// that's a random eviction, which is crude but needs no bookkeeping.
+func (g *Geocoder) memPut(key string, places []Place) {
+	g.memMu.Lock()
+	defer g.memMu.Unlock()
+	if g.mem == nil {
+		g.mem = map[string]memPlaces{}
+	}
+	if _, exists := g.mem[key]; !exists && len(g.mem) >= maxMemPlaces {
+		for k := range g.mem {
+			delete(g.mem, k)
+			break
+		}
+	}
+	g.mem[key] = memPlaces{places: places, fetchedAt: time.Now()}
 }
 
 // NewGeocoder builds a Geocoder. cache may be nil to disable caching.
@@ -145,6 +190,11 @@ func (g *Geocoder) Search(ctx context.Context, query string) ([]Place, error) {
 				return places, nil
 			}
 		}
+	} else if places, ok := g.memGet(key); ok {
+		if len(places) == 0 {
+			return nil, ErrNoResults
+		}
+		return places, nil
 	}
 
 	results, err := g.fetch(ctx, query, placesToAskFor)
@@ -164,6 +214,8 @@ func (g *Geocoder) Search(ctx context.Context, query string) ([]Place, error) {
 			_ = g.cache.PutPlaceSearch(ctx, key, b)
 		}
 		_ = g.cache.PrunePlaceSearch(ctx, placeSearchHitTTL, placeSearchMissTTL)
+	} else {
+		g.memPut(key, places)
 	}
 	if len(places) == 0 {
 		return nil, ErrNoResults

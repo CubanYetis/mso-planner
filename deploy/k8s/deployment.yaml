@@ -20,16 +20,33 @@ spec:
         - name: web
           image: ghcr.io/cubanyetis/mso-planner-web
           imagePullPolicy: Always
-          envFrom:
-            # MSO_DB_DSN, MSO_CONTACT - from credentials.env
-            - secretRef:
-                name: mso-planner-secret
+          # Only the keys it needs, never envFrom: the public-facing web must
+          # not even see the scraper's password. It connects as mso_web,
+          # which can only read (see db-init.sh), and runs read-only: no
+          # migrations, place searches cached in memory.
+          env:
+            - name: MSO_WEB_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: MSO_WEB_DB_PASSWORD
+            # $(VAR) is expanded by Kubernetes from the variable above. The
+            # passwords are hex, so they need no escaping in a URL.
+            - name: MSO_DB_DSN
+              value: postgres://mso_web:$(MSO_WEB_DB_PASSWORD)@db:5432/mso?sslmode=disable
+            - name: MSO_READ_ONLY
+              value: "true"
+            - name: MSO_CONTACT
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: MSO_CONTACT
           ports:
             - containerPort: 8080
-          # No health endpoint yet; listening means migrations ran and the DB
-          # was reachable at startup (main exits otherwise).
+          # /healthz checks the database answers.
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: 8080
             periodSeconds: 10
           resources:

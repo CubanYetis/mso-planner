@@ -1,0 +1,94 @@
+# In-cluster Postgres. Everything in it can be rebuilt with a re-scrape, so
+# it's one replica on a local-path volume with no backups. To start again
+# from scratch (db-init.sh only runs on an empty data directory):
+#
+#   kubectl -n mso-planner delete statefulset db
+#   kubectl -n mso-planner delete pvc data-db-0
+#   kubectl apply -k deploy/k8s
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+spec:
+  # Headless: "db" resolves straight to the one pod.
+  clusterIP: None
+  selector:
+    app: db
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+spec:
+  serviceName: db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: db
+  # Deleting or scaling the StatefulSet leaves the data volume alone.
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+        - name: postgres
+          # Same major version as CI and docker-compose.
+          image: postgres:16-alpine
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: POSTGRES_PASSWORD
+            # Read only by db-init.sh, to create the app's two roles.
+            - name: MSO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: MSO_DB_PASSWORD
+            - name: MSO_WEB_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: MSO_WEB_DB_PASSWORD
+            # A subdirectory, as the image recommends for mounted volumes:
+            # initdb wants to own (and find empty) the directory itself.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: initdb
+          configMap:
+            name: db-init
+            # Executable, so the image runs db-init.sh rather than sourcing
+            # it into its own shell (where its `set -eu` would leak).
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 1Gi

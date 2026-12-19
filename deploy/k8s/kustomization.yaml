@@ -1,10 +1,10 @@
-# Deploys web + weekly scraper to farfaraway:
+# Deploys Postgres, the web UI and the (suspended) scraper to farfaraway:
 #
 #   cp deploy/k8s/credentials.env.example deploy/k8s/credentials.env   # then fill it in
 #   kubectl apply -k deploy/k8s
+#   kubectl -n mso-planner create job --from=cronjob/scraper populate  # first data
 #
-# Postgres is external (on donkey, outside the cluster); see the README's
-# Deploy section for what it needs.
+# See the README's Deploy section for the rest.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -12,6 +12,7 @@ namespace: mso-planner
 
 resources:
   - _namespace.yaml
+  - db.yaml
   - deployment.yaml
   - service.yaml
   - ingress.yaml
@@ -27,6 +28,12 @@ secretGenerator:
   - name: mso-planner-secret
     envs:
       - credentials.env
+
+# Mounted into the Postgres image's /docker-entrypoint-initdb.d.
+configMapGenerator:
+  - name: db-init
+    files:
+      - db-init.sh
 
 # `latest` follows main (CI pushes on every merge). The Deployment and
 # CronJob use imagePullPolicy: Always, so the CronJob picks up new builds by
