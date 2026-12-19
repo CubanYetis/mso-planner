@@ -36,6 +36,17 @@ spec:
       labels:
         app: db
     spec:
+      # Run as the image's own unprivileged postgres user (70 on Alpine)
+      # from the start, rather than 65532 like the other pods: the image
+      # knows this user, and initdb wants to run as a user it can name.
+      # Starting non-root also means the entrypoint skips its chown/su-exec
+      # dance. local-path creates volume directories 0777, so 70 can write
+      # there; fsGroup covers storage that honours it.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
       containers:
         - name: postgres
           # Same major version as CI and docker-compose.
@@ -71,12 +82,27 @@ spec:
             requests:
               cpu: 50m
               memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
+            # With a read-only root, Postgres still needs somewhere for its
+            # socket and lock file, and initdb for temporary files.
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
         - name: initdb
           configMap:
             name: db-init
