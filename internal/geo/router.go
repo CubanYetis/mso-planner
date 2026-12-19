@@ -38,6 +38,7 @@ type Router struct {
 	baseURL   string
 	userAgent string
 	http      *http.Client
+	pace      *pacer // the demo server allows one request a second, site-wide
 }
 
 // NewRouter builds an OSRM client from cfg.
@@ -46,6 +47,7 @@ func NewRouter(cfg Config) *Router {
 		baseURL:   cfg.OSRMURL,
 		userAgent: cfg.UserAgent(),
 		http:      &http.Client{Timeout: 12 * time.Second},
+		pace:      &pacer{interval: cfg.MinInterval},
 	}
 }
 
@@ -76,6 +78,10 @@ func (r *Router) Route(ctx context.Context, from, to Point) (Route, error) {
 		return Route{}, err
 	}
 	req.Header.Set("User-Agent", r.userAgent)
+
+	if err := r.pace.wait(ctx); err != nil {
+		return Route{}, fmt.Errorf("waiting for routing rate limit: %w", err)
+	}
 
 	res, err := r.http.Do(req)
 	if err != nil {

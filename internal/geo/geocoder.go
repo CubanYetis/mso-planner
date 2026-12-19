@@ -35,19 +35,16 @@ var ErrNoResults = errors.New("no geocoding results")
 // Geocoder looks up coordinates for free-text queries. It is safe for
 // concurrent use; all callers share one rate limiter.
 type Geocoder struct {
-	baseURL     string
-	userAgent   string
-	minInterval time.Duration
-	http        *http.Client
+	baseURL   string
+	userAgent string
+	pace      *pacer
+	http      *http.Client
 	// cache holds results in Postgres. When it's nil (the web UI in
 	// read-only mode, with no write access to the database), Search keeps
 	// its results in memory instead; Geocode doesn't cache at all.
 	cache *db.Pool
 
-	mu   sync.Mutex
-	last time.Time // when the last upstream request was allowed to start
-
-	memMu sync.Mutex // separate from mu, so cache lookups never wait on the rate limiter
+	memMu sync.Mutex // separate from the pacer's lock, so cache lookups never wait on it
 	mem   map[string]memPlaces
 }
 
@@ -93,11 +90,11 @@ func (g *Geocoder) memPut(key string, places []Place) {
 // NewGeocoder builds a Geocoder. cache may be nil to disable caching.
 func NewGeocoder(cfg Config, cache *db.Pool) *Geocoder {
 	return &Geocoder{
-		baseURL:     cfg.NominatimURL,
-		userAgent:   cfg.UserAgent(),
-		minInterval: cfg.MinInterval,
-		http:        &http.Client{Timeout: 12 * time.Second},
-		cache:       cache,
+		baseURL:   cfg.NominatimURL,
+		userAgent: cfg.UserAgent(),
+		pace:      &pacer{interval: cfg.MinInterval},
+		http:      &http.Client{Timeout: 12 * time.Second},
+		cache:     cache,
 	}
 }
 
@@ -313,8 +310,8 @@ func coords(r nominatimResult) (lat, lon float64, err error) {
 func (g *Geocoder) fetch(ctx context.Context, query string, limit int) ([]nominatimResult, error) {
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if err := g.waitTurn(ctx); err != nil {
-			return nil, err
+		if err := g.pace.wait(ctx); err != nil {
+			return nil, fmt.Errorf("waiting for geocoding rate limit: %w", err)
 		}
 
 		results, retryAfter, err := g.fetchOnce(ctx, query, limit)
@@ -372,35 +369,6 @@ func (g *Geocoder) fetchOnce(ctx context.Context, query string, limit int) (resu
 		return nil, -1, ErrNoResults
 	}
 	return results, -1, nil
-}
-
-// waitTurn blocks until at least minInterval has passed since the previous
-// upstream request, so concurrent callers queue rather than burst. The slot is
-// reserved before sleeping, which keeps the spacing right under contention.
-func (g *Geocoder) waitTurn(ctx context.Context) error {
-	for {
-		g.mu.Lock()
-		now := time.Now()
-		start := g.last.Add(g.minInterval)
-		if start.Before(now) {
-			start = now
-		}
-		g.mu.Unlock()
-
-		if err := sleep(ctx, time.Until(start)); err != nil {
-			return err
-		}
-
-		g.mu.Lock()
-		now = time.Now()
-		if g.last.Add(g.minInterval).After(now) {
-			g.mu.Unlock()
-			continue
-		}
-		g.last = now
-		g.mu.Unlock()
-		return nil
-	}
 }
 
 // parseRetryAfter reads the delay-seconds form of Retry-After. Nominatim does

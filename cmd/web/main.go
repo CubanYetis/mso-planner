@@ -171,6 +171,7 @@ func main() {
 	mux.HandleFunc("/", makeHandler(pool, geo.NewGeocoder(geoCfg, geoCache), geo.NewRouter(geoCfg), planner.DefaultBrands()))
 	mux.HandleFunc("/healthz", makeHealthzHandler(pool))
 	mux.HandleFunc("/favicon.ico", http.NotFound)
+	mux.HandleFunc("/robots.txt", robotsTxt)
 
 	addr := ":8080"
 	if port := os.Getenv("PORT"); port != "" {
@@ -691,6 +692,15 @@ func brandGroups(brands, chosen []planner.Brand) []brandGroup {
 		g.Options = append(g.Options, option{Value: b.Name, Label: b.Name, Selected: isChosen[b.Name]})
 	}
 	return groups
+}
+
+// robotsTxt asks crawlers to stay away entirely. Nothing here is worth
+// indexing, and every search they followed would spend the free geocoding
+// and routing servers' allowance. The page's robots meta tag backs this up
+// for crawlers that skip robots.txt but honour the tag.
+func robotsTxt(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprint(w, "User-agent: *\nDisallow: /\n")
 }
 
 // readOnly reads MSO_READ_ONLY. Only clear yeses count, so a typo leaves

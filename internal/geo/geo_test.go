@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -538,5 +540,62 @@ func TestMemoryCacheIsCapped(t *testing.T) {
 	g.memPut(fmt.Sprintf("query %d", maxMemPlaces+49), []Place{{Label: "x"}})
 	if len(g.mem) != maxMemPlaces {
 		t.Errorf("after an update: %d entries, want %d", len(g.mem), maxMemPlaces)
+	}
+}
+
+// TestRouterSpacesConcurrentRequests checks route requests made at the same
+// moment (several people planning at once) are queued, not sent together:
+// the OSRM demo server allows one a second for the whole site.
+func TestRouterSpacesConcurrentRequests(t *testing.T) {
+	var mu sync.Mutex
+	var times []time.Time
+	srv, _ := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		times = append(times, time.Now())
+		mu.Unlock()
+		fmt.Fprint(w, osrmOK)
+	})
+	cfg := testConfig(srv.URL)
+	cfg.MinInterval = 60 * time.Millisecond
+	rt := NewRouter(cfg)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := rt.Route(context.Background(), Point{Lat: 52, Lon: -1}, Point{Lat: 53, Lon: -2}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if len(times) != 3 {
+		t.Fatalf("%d requests reached the server, want all 3 (queued, not dropped)", len(times))
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	for i := 1; i < len(times); i++ {
+		if gap := times[i].Sub(times[i-1]); gap < 50*time.Millisecond {
+			t.Errorf("requests %d and %d arrived %s apart, want >= 60ms", i-1, i, gap)
+		}
+	}
+}
+
+func TestRouterStopsWaitingWhenContextCancelled(t *testing.T) {
+	srv, n := stub(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, osrmOK) })
+	cfg := testConfig(srv.URL)
+	cfg.MinInterval = time.Hour
+	rt := NewRouter(cfg)
+	if _, err := rt.Route(context.Background(), Point{Lat: 52, Lon: -1}, Point{Lat: 53, Lon: -2}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := rt.Route(ctx, Point{Lat: 52, Lon: -1}, Point{Lat: 53, Lon: -2}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the deadline (the second request should be waiting its turn)", err)
+	}
+	if n.Load() != 1 {
+		t.Errorf("%d requests sent, want 1", n.Load())
 	}
 }

@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Every search here costs the free Nominatim and OSRM servers a request,
+       and result pages link to more searches: keep crawlers out. -->
+  <meta name="robots" content="noindex, nofollow">
   <title>MSO Planner</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <style>
@@ -71,6 +74,8 @@
 
     /* Map markers: chosen stops are numbered pins, the rest small dots. */
     .stop-pin { background: var(--blue); color: #fff; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 4px rgb(0 0 0 / 0.4); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+
+    footer { margin-top: 8px; text-align: center; }
 
     @media (max-width: 800px) {
       .search, .options-grid { grid-template-columns: 1fr; }
@@ -247,6 +252,12 @@
         </tbody>
       </table>
     </div>
+
+    <footer class="small">
+      Service information from <a href="https://motorwayservices.uk">Motorway Services Online</a>.
+      Place search by <a href="https://nominatim.org">Nominatim</a>, routing by <a href="https://project-osrm.org">OSRM</a>,
+      map and place data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.
+    </footer>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>

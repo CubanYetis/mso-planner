@@ -26,7 +26,9 @@ type Config struct {
 	// placeholder agents, so it is required.
 	Contact string
 
-	// MinInterval is the minimum gap between upstream Nominatim requests.
+	// MinInterval is the minimum gap between requests to each upstream
+	// service (Nominatim and OSRM are paced separately). Both public
+	// servers allow at most one a second for the whole application.
 	MinInterval time.Duration
 }
 

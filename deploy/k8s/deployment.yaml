@@ -4,6 +4,12 @@ metadata:
   name: web
 spec:
   replicas: 1
+  # Stop the old pod before starting the new one. Each pod paces its own
+  # Nominatim and OSRM requests to one a second, and those limits are for
+  # the whole site; a rolling update's overlap would briefly double that.
+  # The cost is a few seconds of downtime per deploy.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: web
