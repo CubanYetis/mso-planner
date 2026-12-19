@@ -311,7 +311,7 @@ func (g *Geocoder) fetch(ctx context.Context, query string, limit int) ([]nomina
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := g.pace.wait(ctx); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("waiting for geocoding rate limit: %w", err)
 		}
 
 		results, retryAfter, err := g.fetchOnce(ctx, query, limit)

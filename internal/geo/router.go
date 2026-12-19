@@ -80,7 +80,7 @@ func (r *Router) Route(ctx context.Context, from, to Point) (Route, error) {
 	req.Header.Set("User-Agent", r.userAgent)
 
 	if err := r.pace.wait(ctx); err != nil {
-		return Route{}, err
+		return Route{}, fmt.Errorf("waiting for routing rate limit: %w", err)
 	}
 
 	res, err := r.http.Do(req)

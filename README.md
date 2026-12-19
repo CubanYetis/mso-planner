@@ -172,6 +172,17 @@ two roles the first time it starts:
 To start again from an empty database, delete the StatefulSet and its volume
 (`data-db-0`), then apply again; `db.yaml` has the commands.
 
+**Changing a database password**: `db-init.sh` only sets the passwords when
+the database is first created, so a new value in `credentials.env` must also
+be set in Postgres, before any pod starts using it:
+
+```bash
+kubectl -n mso-planner exec -it db-0 -- psql -U postgres
+#   \password mso_web      (or mso); it prompts, so it stays out of shell history
+kubectl apply -k deploy/k8s                           # update the Secret
+kubectl -n mso-planner rollout restart deployment/web # web picks it up
+```
+
 **The scraper CronJob is suspended**, pending MSO's blessing for a weekly
 run. Set `suspend: false` in `cronjob.yaml` and re-apply to schedule it.
 

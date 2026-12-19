@@ -571,6 +571,9 @@ func TestRouterSpacesConcurrentRequests(t *testing.T) {
 	}
 	wg.Wait()
 
+	if len(times) != 3 {
+		t.Fatalf("%d requests reached the server, want all 3 (queued, not dropped)", len(times))
+	}
 	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
 	for i := 1; i < len(times); i++ {
 		if gap := times[i].Sub(times[i-1]); gap < 50*time.Millisecond {
