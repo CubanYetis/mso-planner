@@ -110,3 +110,17 @@ func pick(t *testing.T, names ...string) []Brand {
 	}
 	return out
 }
+
+func TestFilterCateringOnly(t *testing.T) {
+	services := []RouteService{
+		svc("services", 0, models.Facilities{CateringBrands: []string{"Costa Coffee"}, FuelBrands: []string{"Shell"}}),
+		svc("petrol-station", 0, models.Facilities{FuelBrands: []string{"Esso"}, ForecourtShops: []string{"Greggs", "Costa Express"}}),
+		svc("not-open-yet", 0, models.Facilities{}),
+	}
+	if got, want := slugs(Filter(services, Preferences{CateringOnly: true})), []string{"services"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("catering only: got %v, want %v", got, want)
+	}
+	if got := slugs(Filter(services, Preferences{})); len(got) != 3 {
+		t.Errorf("by default (the zero value): got %v, want all 3", got)
+	}
+}

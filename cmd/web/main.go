@@ -102,6 +102,7 @@ type pageData struct {
 	Brands        []string // chosen brands, for the dropdown's heading
 	PrefControls  []prefControl
 	Detour        bool
+	Petrol        bool // include petrol-station stops (the opt-in checkbox)
 	StopEvery     time.Duration
 	StopEveryOpts []option
 	StopSlack     time.Duration // how far either side of a target a stop may be
@@ -321,6 +322,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 			Brands:        brandNames(prefs.Brands),
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
+			Petrol:        !prefs.CateringOnly,
 			StopEvery:     prefs.StopEvery,
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
 			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
@@ -388,7 +390,10 @@ func parsePreferences(query url.Values, brands []planner.Brand) planner.Preferen
 		EV:      parseWant(query.Get("ev")),
 		DogWalk: parseWant(query.Get("dog")),
 		Brands:  parseBrands(query["brand"], brands),
-		Detour:  query.Get("detour") == "on",
+		// A checkbox to opt in, so the default (hide petrol stations) needs
+		// nothing in the URL: browsers send nothing for an unticked box.
+		CateringOnly: query.Get("petrol") != "on",
+		Detour:       query.Get("detour") == "on",
 
 		StopEvery: parseStopEvery(query.Get("every")),
 	}
@@ -767,6 +772,9 @@ func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
 	}
 	if prefs.Detour {
 		out = append(out, "detours")
+	}
+	if !prefs.CateringOnly {
+		out = append(out, "petrol stations")
 	}
 	if filters.Road != "" {
 		out = append(out, "road "+filters.Road)

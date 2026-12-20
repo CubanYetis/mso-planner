@@ -41,18 +41,20 @@ func TestParsePreferences(t *testing.T) {
 		query string
 		want  planner.Preferences
 	}{
-		{"nothing set", "", planner.Preferences{StopEvery: d}},
-		{"form selects", "fuel=require&ev=prefer&dog=any", planner.Preferences{Fuel: planner.Require, EV: planner.Prefer, StopEvery: d}},
-		{"dog walk", "dog=prefer", planner.Preferences{DogWalk: planner.Prefer, StopEvery: d}},
-		{"old checkbox links mean require", "fuel=on&ev=1", planner.Preferences{Fuel: planner.Require, EV: planner.Require, StopEvery: d}},
-		{"other values mean don't care", "fuel=yes&ev=0&dog=REQUIRE", planner.Preferences{StopEvery: d}},
-		{"detour ticked", "detour=on", planner.Preferences{Detour: true, StopEvery: d}},
-		{"detour other values", "detour=off", planner.Preferences{StopEvery: d}},
-		{"stop every 90 minutes", "every=90", planner.Preferences{StopEvery: 90 * time.Minute}},
-		{"stop every 3 hours", "every=180", planner.Preferences{StopEvery: 3 * time.Hour}},
-		{"no schedule", "every=off", planner.Preferences{}},
-		{"interval not offered gets the default", "every=7", planner.Preferences{StopEvery: d}},
-		{"junk interval gets the default", "every=soon", planner.Preferences{StopEvery: d}},
+		{"nothing set", "", planner.Preferences{StopEvery: d, CateringOnly: true}},
+		{"form selects", "fuel=require&ev=prefer&dog=any", planner.Preferences{Fuel: planner.Require, EV: planner.Prefer, StopEvery: d, CateringOnly: true}},
+		{"dog walk", "dog=prefer", planner.Preferences{DogWalk: planner.Prefer, StopEvery: d, CateringOnly: true}},
+		{"old checkbox links mean require", "fuel=on&ev=1", planner.Preferences{Fuel: planner.Require, EV: planner.Require, StopEvery: d, CateringOnly: true}},
+		{"other values mean don't care", "fuel=yes&ev=0&dog=REQUIRE", planner.Preferences{StopEvery: d, CateringOnly: true}},
+		{"detour ticked", "detour=on", planner.Preferences{Detour: true, StopEvery: d, CateringOnly: true}},
+		{"detour other values", "detour=off", planner.Preferences{StopEvery: d, CateringOnly: true}},
+		{"stop every 90 minutes", "every=90", planner.Preferences{StopEvery: 90 * time.Minute, CateringOnly: true}},
+		{"stop every 3 hours", "every=180", planner.Preferences{StopEvery: 3 * time.Hour, CateringOnly: true}},
+		{"no schedule", "every=off", planner.Preferences{CateringOnly: true}},
+		{"interval not offered gets the default", "every=7", planner.Preferences{StopEvery: d, CateringOnly: true}},
+		{"junk interval gets the default", "every=soon", planner.Preferences{StopEvery: d, CateringOnly: true}},
+		{"petrol stations asked for", "petrol=on", planner.Preferences{StopEvery: d}},
+		{"petrol other values", "petrol=1", planner.Preferences{StopEvery: d, CateringOnly: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -71,13 +73,14 @@ func TestParsePreferences(t *testing.T) {
 // preferences that produced the results, so a second search keeps them.
 func TestTemplateKeepsPreferences(t *testing.T) {
 	for _, prefs := range []planner.Preferences{
-		{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, StopEvery: 90 * time.Minute},
-		{Fuel: planner.Prefer, StopEvery: 0}, // schedule turned off
+		{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, StopEvery: 90 * time.Minute, CateringOnly: true},
+		{Fuel: planner.Prefer, StopEvery: 0}, // schedule off, petrol stations included
 	} {
 		var buf bytes.Buffer
 		data := pageData{
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
+			Petrol:        !prefs.CateringOnly,
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
 		}
 		if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
@@ -96,6 +99,9 @@ func TestTemplateKeepsPreferences(t *testing.T) {
 		// A ticked checkbox submits "on".
 		if regexp.MustCompile(`<input id="detour" name="detour" type="checkbox" checked>`).MatchString(buf.String()) {
 			q.Set("detour", "on")
+		}
+		if regexp.MustCompile(`<input id="petrol" name="petrol" type="checkbox" checked>`).MatchString(buf.String()) {
+			q.Set("petrol", "on")
 		}
 		if got := parsePreferences(q, testBrands); !reflect.DeepEqual(got, prefs) {
 			t.Errorf("form re-submits as %+v, want %+v (selected: %v)", got, prefs, q)
@@ -319,17 +325,18 @@ func TestSelectServicesLimitAfterDetour(t *testing.T) {
 
 func TestOptionsSet(t *testing.T) {
 	defaults := searchFilters{Limit: defaultLimit}
-	if got := optionsSet(planner.Preferences{StopEvery: 2 * time.Hour}, defaults); got != nil {
+	if got := optionsSet(planner.Preferences{StopEvery: 2 * time.Hour, CateringOnly: true}, defaults); got != nil {
 		t.Errorf("defaults: got %q, want nothing", got)
 	}
 	prefs := planner.Preferences{EV: planner.Require, DogWalk: planner.Prefer, Detour: true, Brands: parseBrands([]string{"Starbucks", "LEON"}, testBrands)}
+	// petrol stations included, so listed
 	filters := searchFilters{Road: "M1", Operators: []string{"Moto", "Roadchef"}, Limit: 50}
-	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "road M1", "Starbucks or LEON", "only Moto or Roadchef", "limit 50"}
+	want := []string{"EV charging must have", "Dog walk nice to have", "detours", "petrol stations", "road M1", "Starbucks or LEON", "only Moto or Roadchef", "limit 50"}
 	if got := optionsSet(prefs, filters); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	filters.AvoidOperators = true
-	if got := optionsSet(planner.Preferences{}, filters); !reflect.DeepEqual(got, []string{"road M1", "avoid Moto or Roadchef", "limit 50"}) {
+	if got := optionsSet(planner.Preferences{CateringOnly: true}, filters); !reflect.DeepEqual(got, []string{"road M1", "avoid Moto or Roadchef", "limit 50"}) {
 		t.Errorf("avoiding: got %q", got)
 	}
 }

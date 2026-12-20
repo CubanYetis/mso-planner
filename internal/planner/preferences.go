@@ -26,6 +26,13 @@ type Preferences struct {
 	// Brands, if any, are coffee or food chains (see DefaultBrands): only
 	// services with at least one of them are kept.
 	Brands []Brand
+
+	// CateringOnly drops stops with no catering: petrol stations that MSO
+	// lists alongside real service areas (their coffee machines and food
+	// counters are listed under the forecourt, not as catering), and sites
+	// that haven't opened yet, which have no facilities at all. The web form
+	// turns it on unless the traveller asks for petrol stations too.
+	CateringOnly bool
 }
 
 // Want is how much the traveller cares about one facility.
