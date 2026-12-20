@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/BigRedS/mso-planner/internal/models"
-	"github.com/jackc/pgx/v5"
 	"net/url"
 	"os"
 	"reflect"
@@ -14,6 +12,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/BigRedS/mso-planner/internal/models"
 )
 
 // testContext returns a context with a deadline, so a hung database fails the
