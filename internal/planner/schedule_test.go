@@ -2,6 +2,7 @@ package planner
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -344,5 +345,22 @@ func TestPlanPinsSkipFilters(t *testing.T) {
 	got := describePlan(Plan(candidates, []RouteService{filteredOut}, 600_000, 6*time.Hour, 2*time.Hour))
 	if want := "pin:chosen-anyway@1h0m0s a@3h0m0s b@5h0m0s"; strings.Join(got, " ") != want {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestFindPins(t *testing.T) {
+	rankedCopy := at("kept", 100, 3)
+	rankedCopy.Reasons = []string{"Rated 4.0"}
+	ranked := []RouteService{rankedCopy}
+	near := []RouteService{at("kept", 100, 0), at("filtered-out", 200, 0)}
+	pinned, missing := FindPins([]string{"filtered-out", "kept", "elsewhere"}, ranked, near)
+	if len(pinned) != 2 || pinned[0].Slug != "filtered-out" || pinned[1].Slug != "kept" {
+		t.Fatalf("pinned = %v", describePlan([]Stop{{Service: pinned[0]}}))
+	}
+	if pinned[1].Rank != 3 || len(pinned[1].Reasons) != 1 {
+		t.Errorf("kept pin should be the ranked copy, got rank %d reasons %v", pinned[1].Rank, pinned[1].Reasons)
+	}
+	if !reflect.DeepEqual(missing, []string{"elsewhere"}) {
+		t.Errorf("missing = %q, want [elsewhere]", missing)
 	}
 }

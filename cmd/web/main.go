@@ -110,6 +110,7 @@ type pageData struct {
 	Petrol        bool     // include petrol-station stops (the opt-in checkbox)
 	Junction      bool     // include services at junctions (the opt-in checkbox)
 	DroppedPins   []string // chosen stops not on this route, by name
+	Pins          []string // chosen stops, carried as hidden fields when there is no itinerary to show them
 	StopEvery     time.Duration
 	StopEveryOpts []option
 	StopSlack     time.Duration // how far either side of a target a stop may be
@@ -346,6 +347,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 			Petrol:        !prefs.CateringOnly,
 			Junction:      !prefs.MainRoadOnly,
 			DroppedPins:   dropped,
+			Pins:          pins,
 			StopEvery:     prefs.StopEvery,
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
 			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
@@ -667,7 +669,8 @@ func selectServices(listed []models.ServiceArea, route routeData, prefs planner.
 
 	near := planner.ServicesNearRoute(listed, route.Geometry)
 	services := planner.Rank(planner.Filter(near, prefs), prefs)
-	pinned, dropped := findPins(pins, services, near, listed)
+	pinned, missing := planner.FindPins(pins, services, near)
+	dropped := namesOf(missing, listed)
 	itinerary := planner.Plan(services, pinned, route.Distance, route.Time(), prefs.StopEvery)
 
 	inItinerary := map[string]bool{}
@@ -696,37 +699,20 @@ func selectServices(listed []models.ServiceArea, route routeData, prefs planner.
 	return rows, itinerary, dropped
 }
 
-// findPins looks up each chosen slug among the route's services: the
-// ranked copy if the filters kept it (so it has its rank and badges),
-// otherwise the unfiltered one. A slug not near the route at all is
-// returned in dropped, by name if the database knows it.
-func findPins(pins []string, ranked, near []planner.RouteService, listed []models.ServiceArea) (pinned []planner.RouteService, dropped []string) {
-	find := func(list []planner.RouteService, slug string) (planner.RouteService, bool) {
-		for _, s := range list {
-			if s.Slug == slug {
-				return s, true
-			}
-		}
-		return planner.RouteService{}, false
-	}
-	for _, slug := range pins {
-		if s, ok := find(ranked, slug); ok {
-			pinned = append(pinned, s)
-			continue
-		}
-		if s, ok := find(near, slug); ok {
-			pinned = append(pinned, s)
-			continue
-		}
+// namesOf gives the names of the services with these slugs, as the
+// database knows them; a slug it doesn't know is shown as is.
+func namesOf(slugs []string, listed []models.ServiceArea) []string {
+	var out []string
+	for _, slug := range slugs {
 		name := slug
 		for _, sa := range listed {
 			if sa.Slug == slug {
 				name = sa.Name
 			}
 		}
-		dropped = append(dropped, name)
+		out = append(out, name)
 	}
-	return pinned, dropped
+	return out
 }
 
 // pinsFor identifies a journey by its two ends, as resolved (see

@@ -549,7 +549,7 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 	// plain strings; the scraper never writes NULLs, but hand-maintained rows
 	// can have them.
 	query := `
-		SELECT DISTINCT sa.slug, sa.name, sa.mso_url, sa.road, sa.direction,
+		SELECT sa.slug, sa.name, sa.mso_url, sa.road, sa.direction,
 		       COALESCE(sa.location_raw, ''), COALESCE(sa.postcode, ''), COALESCE(sa.address, ''),
 		       CASE WHEN sa.latitude IS NULL OR sa.longitude IS NULL THEN 0 ELSE sa.latitude END,
 		       CASE WHEN sa.latitude IS NULL OR sa.longitude IS NULL THEN 0 ELSE sa.longitude END, COALESCE(sa.operator, ''), sa.mso_rating,
@@ -562,7 +562,6 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 		       f.dog_friendly
 		FROM service_areas sa
 		JOIN facilities f ON f.service_area_id = sa.id
-		LEFT JOIN service_roads sr ON sr.service_area_id = sa.id
 	`
 	clauses := []string{"1=1"}
 	args := []interface{}{}
@@ -580,7 +579,9 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 	}
 	if opts.Road != "" {
 		args = append(args, strings.ToUpper(opts.Road))
-		clauses = append(clauses, fmt.Sprintf("sr.road = $%d", len(args)))
+		// EXISTS rather than a join: a service on several roads would
+		// otherwise come back once per road.
+		clauses = append(clauses, fmt.Sprintf("EXISTS (SELECT 1 FROM service_roads sr WHERE sr.service_area_id = sa.id AND sr.road = $%d)", len(args)))
 	}
 	if len(opts.Operators) > 0 {
 		var lower []string
@@ -601,12 +602,15 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 		opts.Limit = MaxListLimit
 	}
 	where := strings.Join(clauses, " AND ")
+	order := "sa.name"
 	if len(opts.Include) > 0 {
 		args = append(args, opts.Include)
 		where = fmt.Sprintf("(%s) OR sa.slug = ANY($%d)", where, len(args))
+		// Included services first, so the limit can never cut one.
+		order = fmt.Sprintf("(sa.slug = ANY($%d)) DESC, sa.name", len(args))
 	}
 	args = append(args, opts.Limit)
-	query += " WHERE " + where + fmt.Sprintf(" ORDER BY sa.name LIMIT $%d", len(args))
+	query += " WHERE " + where + fmt.Sprintf(" ORDER BY %s LIMIT $%d", order, len(args))
 
 	rows, err := p.pool.Query(ctx, query, args...)
 	if err != nil {

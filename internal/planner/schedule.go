@@ -102,6 +102,31 @@ func Plan(candidates, pinned []RouteService, routeMeters float64, routeTime, eve
 	return stops
 }
 
+// FindPins picks the route service each chosen slug refers to: the ranked
+// copy if the filters kept it (so it carries its rank and badges), else the
+// unfiltered one, since a choice wins over the filters. Slugs that aren't
+// near the route at all come back in missing, in order.
+func FindPins(slugs []string, ranked, near []RouteService) (pinned []RouteService, missing []string) {
+	find := func(list []RouteService, slug string) (RouteService, bool) {
+		for _, s := range list {
+			if s.Slug == slug {
+				return s, true
+			}
+		}
+		return RouteService{}, false
+	}
+	for _, slug := range slugs {
+		if s, ok := find(ranked, slug); ok {
+			pinned = append(pinned, s)
+		} else if s, ok := find(near, slug); ok {
+			pinned = append(pinned, s)
+		} else {
+			missing = append(missing, slug)
+		}
+	}
+	return pinned, missing
+}
+
 // scheduleSegment applies Schedule's rule to the stretch from start to end:
 // the first target is start + every, each next one every after the stop
 // chosen, and it ends once end is inside the window. Only services between

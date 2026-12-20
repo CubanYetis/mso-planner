@@ -892,3 +892,28 @@ func TestTemplateStopPicks(t *testing.T) {
 		t.Errorf("form re-submits pins %q, want just [chosen]", got)
 	}
 }
+
+// TestTemplateKeepsPinsWithoutItinerary is a regression test: when routing
+// failed there were no stop dropdowns, so trying the same journey again
+// silently dropped every chosen stop.
+func TestTemplateKeepsPinsWithoutItinerary(t *testing.T) {
+	render := func(data pageData) string {
+		var buf bytes.Buffer
+		if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	page := render(pageData{Pins: []string{"woodall", "tibshelf"}, RouteError: "route error: no route"})
+	for _, slug := range []string{"woodall", "tibshelf"} {
+		if !strings.Contains(page, `<input type="hidden" name="pin" value="`+slug+`">`) {
+			t.Errorf("no hidden pin for %s", slug)
+		}
+	}
+	// With an itinerary, the dropdowns carry the pins; no hidden copies, or
+	// "Automatic" could never unpin one.
+	page = render(pageData{Pins: []string{"woodall"}, Itinerary: []itineraryRow{{Stop: planner.Stop{Service: planner.RouteService{ServiceArea: models.ServiceArea{Slug: "woodall"}}, Pinned: true}}}})
+	if strings.Contains(page, `<input type="hidden" name="pin"`) {
+		t.Error("hidden pins written alongside the itinerary")
+	}
+}
