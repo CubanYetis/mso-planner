@@ -1,6 +1,9 @@
 package planner
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 // Stop is one entry in the itinerary: a chosen service, or a gap where the
 // traveller wanted a stop and nothing suitable was within reach.
@@ -9,6 +12,19 @@ type Stop struct {
 	At      time.Duration // when the chosen service is reached; Target for a gap
 	Service RouteService  // the chosen service; zero for a gap
 	Gap     bool
+
+	// Pinned means the traveller chose this stop (see Plan).
+	Pinned bool
+	// Options are what the traveller could pick here instead, in journey
+	// order: every candidate between the neighbouring pinned stops (or
+	// departure and destination), including this stop's own service.
+	Options []Option
+}
+
+// Option is a service a stop could be swapped for, and when it's reached.
+type Option struct {
+	Service RouteService
+	At      time.Duration
 }
 
 // Schedule plans a stop roughly every `every` of driving along a route of
@@ -28,20 +44,106 @@ type Stop struct {
 // doesn't add time for the stops themselves.
 //
 // It returns nil if every is zero or negative (no schedule wanted) or the
-// route has no length.
+// route has no length. See Plan for the same with stops the traveller chose.
 func Schedule(services []RouteService, routeMeters float64, routeTime, every time.Duration) []Stop {
-	if every <= 0 || routeMeters <= 0 {
+	return Plan(services, nil, routeMeters, routeTime, every)
+}
+
+// Plan is Schedule with stops the traveller has chosen ("pins"). Pins are
+// fixed points: departure, each pin in journey order and the destination
+// split the journey into segments, and Schedule's rule plans each segment
+// on its own, its end standing in for the destination. So choosing a stop
+// only replans the stops between its neighbouring pins: pick one an hour in
+// on a 2h30 schedule, and the stops after it move to 3h30, 6h, and so on.
+//
+// candidates are the filtered, ranked services stops are chosen from (see
+// Filter and Rank). pinned are services on the route the traveller chose;
+// they may be ones the filters would drop, since an explicit choice wins.
+// With no pins this is exactly Schedule. With no schedule (every <= 0) the
+// itinerary is just the pins.
+func Plan(candidates, pinned []RouteService, routeMeters float64, routeTime, every time.Duration) []Stop {
+	if routeMeters <= 0 {
+		return nil
+	}
+	at := func(s RouteService) time.Duration { return timeAlong(s.AlongMeters, routeMeters, routeTime) }
+
+	// Pins in journey order, each once; they're never chosen automatically
+	// elsewhere.
+	var pins []RouteService
+	isPinned := map[string]bool{}
+	for _, p := range pinned {
+		if !isPinned[p.Slug] {
+			isPinned[p.Slug] = true
+			pins = append(pins, p)
+		}
+	}
+	sort.SliceStable(pins, func(i, j int) bool { return pins[i].AlongMeters < pins[j].AlongMeters })
+	var free []RouteService
+	for _, c := range candidates {
+		if !isPinned[c.Slug] {
+			free = append(free, c)
+		}
+	}
+
+	var stops []Stop
+	start := time.Duration(0)
+	for i := 0; i <= len(pins); i++ {
+		end := routeTime
+		if i < len(pins) {
+			end = at(pins[i])
+		}
+		stops = append(stops, scheduleSegment(free, routeMeters, routeTime, start, end, every)...)
+		if i < len(pins) {
+			stops = append(stops, Stop{Target: end, At: end, Service: pins[i], Pinned: true})
+			start = end
+		}
+	}
+	addOptions(stops, free, at, routeTime)
+	return stops
+}
+
+// FindPins picks the route service each chosen slug refers to: the ranked
+// copy if the filters kept it (so it carries its rank and badges), else the
+// unfiltered one, since a choice wins over the filters. Slugs that aren't
+// near the route at all come back in missing, in order.
+func FindPins(slugs []string, ranked, near []RouteService) (pinned []RouteService, missing []string) {
+	find := func(list []RouteService, slug string) (RouteService, bool) {
+		for _, s := range list {
+			if s.Slug == slug {
+				return s, true
+			}
+		}
+		return RouteService{}, false
+	}
+	for _, slug := range slugs {
+		if s, ok := find(ranked, slug); ok {
+			pinned = append(pinned, s)
+		} else if s, ok := find(near, slug); ok {
+			pinned = append(pinned, s)
+		} else {
+			missing = append(missing, slug)
+		}
+	}
+	return pinned, missing
+}
+
+// scheduleSegment applies Schedule's rule to the stretch from start to end:
+// the first target is start + every, each next one every after the stop
+// chosen, and it ends once end is inside the window. Only services between
+// start and end are considered.
+func scheduleSegment(services []RouteService, routeMeters float64, routeTime, start, end, every time.Duration) []Stop {
+	if every <= 0 {
 		return nil
 	}
 	slack := ScheduleSlack(every)
 	var stops []Stop
-	prev := time.Duration(0)
+	prev := start
 	for {
 		target := prev + every
-		if routeTime <= target+slack {
+		if end <= target+slack {
 			return stops
 		}
-		best, at, found := bestInWindow(services, routeMeters, routeTime, target-slack, target+slack)
+		best, at, found := bestInWindow(services, routeMeters, routeTime, max(target-slack, start), min(target+slack, end))
 		if !found {
 			stops = append(stops, Stop{Target: target, At: target, Gap: true})
 			prev = target
@@ -49,6 +151,38 @@ func Schedule(services []RouteService, routeMeters float64, routeTime, every tim
 		}
 		stops = append(stops, Stop{Target: target, At: at, Service: best})
 		prev = at
+	}
+}
+
+// addOptions fills in each stop's Options: the free candidates strictly
+// between its neighbouring pinned stops (or departure and destination),
+// plus the stop's own service if it's pinned, in journey order.
+func addOptions(stops []Stop, free []RouteService, at func(RouteService) time.Duration, routeTime time.Duration) {
+	for i := range stops {
+		lo, hi := time.Duration(0), routeTime
+		for j := i - 1; j >= 0; j-- {
+			if stops[j].Pinned {
+				lo = stops[j].At
+				break
+			}
+		}
+		for j := i + 1; j < len(stops); j++ {
+			if stops[j].Pinned {
+				hi = stops[j].At
+				break
+			}
+		}
+		var opts []Option
+		for _, c := range free {
+			if t := at(c); t > lo && t < hi {
+				opts = append(opts, Option{Service: c, At: t})
+			}
+		}
+		if stops[i].Pinned {
+			opts = append(opts, Option{Service: stops[i].Service, At: stops[i].At})
+		}
+		sort.SliceStable(opts, func(a, b int) bool { return opts[a].At < opts[b].At })
+		stops[i].Options = opts
 	}
 }
 

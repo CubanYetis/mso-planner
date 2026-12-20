@@ -493,6 +493,19 @@ func TestOperators(t *testing.T) {
 		}
 	}
 
+	// Chosen stops come back whatever the other options say.
+	if got := listSlugs(t, p, ListServicesOptions{Operators: []string{"Moto"}, AvoidOperators: true, Include: []string{"plain"}}); !reflect.DeepEqual(got, []string{"plain", "blank", "null", "pair"}) { // included first
+		t.Errorf("avoiding Moto but including plain: got %q", got)
+	}
+	// ...and the result limit can't cut them: "plain" sorts after "blank".
+	if got := listSlugs(t, p, ListServicesOptions{Limit: 1, Include: []string{"plain"}}); !reflect.DeepEqual(got, []string{"plain"}) {
+		t.Errorf("limit 1 including plain: got %q, want [plain]", got)
+	}
+	box := models.Bounds{MinLat: 10, MaxLat: 11, MinLon: 10, MaxLon: 11} // contains none of them
+	if got := listSlugs(t, p, ListServicesOptions{Near: &box, Include: []string{"pair"}}); !reflect.DeepEqual(got, []string{"pair"}) {
+		t.Errorf("box excluding everything but including pair: got %q", got)
+	}
+
 	avoid := []struct {
 		operators []string
 		want      []string

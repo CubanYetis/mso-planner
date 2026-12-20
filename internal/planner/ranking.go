@@ -29,8 +29,8 @@ func checklist(f models.Facilities, prefs Preferences) []check {
 
 // Filter drops the services missing anything the traveller requires, those
 // without at least one of the brands they named (if they named any), those
-// with no catering if they asked for that, and those off the route unless
-// they accept a detour. Order is preserved.
+// with no catering or at junctions if they asked for that, and those off
+// the route unless they accept a detour. Order is preserved.
 func Filter(services []RouteService, prefs Preferences) []RouteService {
 	var out []RouteService
 	for _, s := range services {
@@ -41,6 +41,9 @@ func Filter(services []RouteService, prefs Preferences) []RouteService {
 			continue
 		}
 		if prefs.CateringOnly && len(s.Facilities.CateringBrands) == 0 {
+			continue
+		}
+		if prefs.MainRoadOnly && s.Online != nil && !*s.Online {
 			continue
 		}
 		if meetsRequirements(s.Facilities, prefs) {

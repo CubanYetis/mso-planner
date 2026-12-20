@@ -65,6 +65,9 @@
     .itinerary li { border-left: 3px solid var(--blue); padding-left: 10px; }
     .itinerary .gap { border-left-color: var(--amber); color: var(--amber); }
     .itinerary .destination { border-left-color: #dc2626; }
+    .itinerary .pinned { border-left-color: #7c3aed; }
+    .stop-pick { width: 100%; margin: 4px 0; padding: 6px 8px; font-size: 0.9rem; }
+    .dropped { color: var(--amber); }
     .stop-link { border: none; background: none; padding: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer; }
     .stop-link:hover { color: var(--blue); }
 
@@ -98,7 +101,7 @@
       <div class="card error">{{.Error}}</div>
     {{end}}
 
-    <form class="card" method="get" action="/">
+    <form class="card" id="search" method="get" action="/">
       <div class="search">
         <div>
           <label for="start">From</label>
@@ -121,6 +124,11 @@
       </div>
       {{with .Filters.StartPick}}<input type="hidden" name="start_pick" value="{{.}}">{{end}}
       {{with .Filters.EndPick}}<input type="hidden" name="end_pick" value="{{.}}">{{end}}
+      {{with .Filters.PinsFor}}<input type="hidden" name="pins_for" value="{{.}}">{{end}}
+      {{/* With a route, the stop dropdowns carry the chosen stops (and any not
+           on the route are dropped for good). Without one (routing or the
+           database failed), keep them here so trying again keeps them. */}}
+      {{if not .Route.Geometry}}{{range .Pins}}<input type="hidden" name="pin" value="{{.}}">{{end}}{{end}}
       {{/* No visible controls for these any more, but a link may set them;
            carry them so the next search keeps them. */}}
       {{with .Filters.Road}}<input type="hidden" name="road" value="{{.}}">{{end}}
@@ -176,6 +184,10 @@
             <span class="small">Places with no café or restaurant: just a forecourt and its shop.</span>
           </div>
           <div class="wide">
+            <label><input id="junction" name="junction" type="checkbox"{{if .Junction}} checked{{end}}>Include services at junctions</label>
+            <span class="small">Off the main carriageway: reached via the slip road and local roads.</span>
+          </div>
+          <div class="wide">
             <label><input id="detour" name="detour" type="checkbox"{{if .Detour}} checked{{end}}>Include stops off the route</label>
             <span class="small">Up to 5 km away; the detour shown is a rough there-and-back.</span>
           </div>
@@ -196,19 +208,24 @@
         <h2>Itinerary</h2>
         {{template "ends" .}}
         <p class="route-line small">{{printf "%.0f" .Route.DistanceKM}} km, about {{hm .Route.Time}}{{if .Route.Roads}}, via {{join .Route.Roads ", "}}{{end}}</p>
-        {{if not .StopEvery}}
-        <p class="small">No stop schedule: choose an interval under "Stop every" to plan one.</p>
-        {{else if .Itinerary}}
+        {{with .DroppedPins}}<p class="small dropped">Not on this route, so no longer chosen: {{join . ", "}}</p>{{end}}
+        {{if .Itinerary}}
         <ul class="itinerary">
           {{range .Itinerary}}
           {{if .Gap}}
-          <li class="gap"><strong>No suitable stop around {{hm .Leg.Time}}</strong>, {{printf "%.0f km" .Leg.KM}} · {{printf "%.0f%%" .Leg.Percent}}<br><span class="small">nothing that meets your options within {{hm $.StopSlack}} either side</span></li>
+          <li class="gap"><strong>No suitable stop around {{hm .Leg.Time}}</strong>, {{printf "%.0f km" .Leg.KM}} · {{printf "%.0f%%" .Leg.Percent}}<br><span class="small">nothing that meets your options within {{hm $.StopSlack}} either side</span>
+            {{if .Options}}<br>{{template "stop-pick" .}}{{end}}</li>
           {{else}}
-          <li><button type="button" class="stop-link" data-stop="{{.Number}}">Stop {{.Number}}: {{hm .Leg.Time}}</button>, {{printf "%.0f km" .Leg.KM}} · {{printf "%.0f%%" .Leg.Percent}}<br><a href="{{.Service.MSOURL}}" target="_blank" rel="noreferrer noopener">{{.Service.Name}}</a> {{range .Service.Reasons}}<span class="badge">{{.}}</span> {{end}}</li>
+          <li{{if .Pinned}} class="pinned"{{end}}><button type="button" class="stop-link" data-stop="{{.Number}}">Stop {{.Number}}: {{hm .Leg.Time}}</button>, {{printf "%.0f km" .Leg.KM}} · {{printf "%.0f%%" .Leg.Percent}}{{if .Pinned}} <span class="badge">your pick</span>{{end}}<br>
+            {{template "stop-pick" .}}<br>
+            <a href="{{.Service.MSOURL}}" target="_blank" rel="noreferrer noopener">{{.Service.Name}} on MSO</a> {{range .Service.Reasons}}<span class="badge">{{.}}</span> {{end}}</li>
           {{end}}
           {{end}}
           <li class="destination"><strong>Destination: {{hm .Arrival.Time}}</strong>, {{printf "%.0f km" .Arrival.KM}} · {{printf "%.0f%%" .Arrival.Percent}}<br>{{.Route.End}}</li>
         </ul>
+        <noscript><button type="submit" form="search">Replan with these stops</button></noscript>
+        {{else if not .StopEvery}}
+        <p class="small">No stop schedule: choose an interval under "Stop every" to plan one.</p>
         {{else}}
         <p>No stops needed: the whole drive is about {{hm .Route.Time}}.</p>
         {{end}}
@@ -242,7 +259,7 @@
             {{if $.Route.Geometry}}
             <td>{{printf "%.0f km" .AlongKM}}</td>
             <td>{{if .OnRoute}}On route{{else}}{{printf "~%.1f km" .DetourKM}}{{end}}</td>
-            <td>#{{.Rank}}{{with index $.StopNumbers .Slug}} <span class="badge">Stop {{.}}</span>{{end}}</td>
+            <td>{{if .Rank}}#{{.Rank}}{{else}}<span class="small" title="Chosen by you; your options would leave it out">unranked</span>{{end}}{{with index $.StopNumbers .Slug}} <span class="badge">Stop {{.}}</span>{{end}}</td>
             <td>{{range .Reasons}}<span class="badge">{{.}}</span> {{end}}</td>
             {{end}}
             <td>{{.Operator}}</td>
@@ -267,6 +284,13 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script>
     // html/template writes these Go values as JSON (null when empty).
+    // Choosing a different stop replans at once: the dropdowns belong to the
+    // search form (form="search"), so submitting it carries every choice and
+    // option. Without JavaScript the "Replan" button does the same.
+    for (const pick of document.querySelectorAll('select[data-replan]')) {
+      pick.addEventListener('change', () => pick.form.submit());
+    }
+
     const routeGeometry = {{.Route.Geometry}};
     const points = {{.MapPoints}} || [];
     const ends = [
@@ -336,6 +360,16 @@
   </script>
 </body>
 </html>
+
+{{/* A stop's dropdown: the current choice selected, and everything between
+     its neighbouring chosen stops. Each sends a "pin": a service picked here,
+     or "" (automatic) to leave the planner to it. */}}
+{{define "stop-pick"}}<select name="pin" form="search" class="stop-pick" data-replan aria-label="Choose this stop">
+              {{if .Pinned}}<option value="">Automatic (let the planner choose)</option>
+              {{else if .Gap}}<option value="" selected>Choose a stop here…</option>
+              {{else}}<option value="" selected>{{.Service.Name}} (automatic)</option>
+              {{end}}{{$cur := .Service.Slug}}{{$pinned := .Pinned}}{{range .Options}}<option value="{{.Service.Slug}}"{{if and $pinned (eq .Service.Slug $cur)}} selected{{end}}>{{hm .At}} · {{.Service.Name}}{{if .Service.Rank}} · #{{.Service.Rank}}{{end}}</option>
+              {{end}}</select>{{end}}
 
 {{define "ends"}}
         <p class="end"><span class="end-dot" style="background:#16a34a"></span>From <strong>{{.From.Place.Label}}</strong>

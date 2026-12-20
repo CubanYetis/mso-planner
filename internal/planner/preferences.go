@@ -33,6 +33,12 @@ type Preferences struct {
 	// that haven't opened yet, which have no facilities at all. The web form
 	// turns it on unless the traveller asks for petrol stations too.
 	CateringOnly bool
+
+	// MainRoadOnly drops services MSO lists as off the carriageway, at a
+	// junction ("Offline services"), reached via the slip road and public
+	// roads. Ones MSO doesn't classify are kept. The web form turns it on
+	// unless the traveller asks for junction services too.
+	MainRoadOnly bool
 }
 
 // Want is how much the traveller cares about one facility.
