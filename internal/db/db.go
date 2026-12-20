@@ -439,9 +439,16 @@ func (p *Pool) QueryByRoad(ctx context.Context, road string) ([]models.ServiceAr
 
 // ListServicesOptions are the optional filters for ListServices. Zero values
 // mean "no filter"; Limit defaults to 200 and is capped at 1000.
+// MaxListLimit caps ListServices. It's several times the number of service
+// areas MSO lists across the UK, so a long route's surroundings never
+// silently lose candidates to it.
+const MaxListLimit = 5000
+
 type ListServicesOptions struct {
-	Road      string
-	Roads     []string
+	Road string
+	// Near, if set, keeps only services with coordinates inside this box
+	// (a route's surroundings; see planner.RouteBounds).
+	Near      *models.Bounds
 	Operators []string // matched as operatorNames does
 	// AvoidOperators drops services run by any of Operators, instead of
 	// keeping only those. Services with no operator are never dropped.
@@ -502,9 +509,10 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 	if opts.WithEV {
 		clauses = append(clauses, `f.ev_charging = TRUE`)
 	}
-	if len(opts.Roads) > 0 {
-		args = append(args, opts.Roads)
-		clauses = append(clauses, fmt.Sprintf("sr.road = ANY($%d)", len(args)))
+	if opts.Near != nil {
+		args = append(args, opts.Near.MinLat, opts.Near.MaxLat, opts.Near.MinLon, opts.Near.MaxLon)
+		n := len(args)
+		clauses = append(clauses, fmt.Sprintf("sa.latitude BETWEEN $%d AND $%d AND sa.longitude BETWEEN $%d AND $%d", n-3, n-2, n-1, n))
 	}
 	if opts.Road != "" {
 		args = append(args, strings.ToUpper(opts.Road))
@@ -525,8 +533,8 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 
 	if opts.Limit <= 0 {
 		opts.Limit = 200
-	} else if opts.Limit > 1000 {
-		opts.Limit = 1000
+	} else if opts.Limit > MaxListLimit {
+		opts.Limit = MaxListLimit
 	}
 	args = append(args, opts.Limit)
 	query += " WHERE " + strings.Join(clauses, " AND ") + fmt.Sprintf(" ORDER BY sa.name LIMIT $%d", len(args))

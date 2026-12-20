@@ -76,6 +76,36 @@ func ServicesNearRoute(services []models.ServiceArea, geometry []geo.Point) []Ro
 	return out
 }
 
+// RouteBounds is the box around the route that any service the route could
+// match must lie in: the route's own extent, widened by the widest match
+// distance. It lets the database hand over only nearby candidates, leaving
+// ServicesNearRoute to decide properly.
+//
+// It's deliberately generous, not exact: degrees of longitude shrink away
+// from the equator, so the padding uses the narrowest point (the most
+// northerly or southerly latitude on the route).
+func RouteBounds(geometry []geo.Point) models.Bounds {
+	if len(geometry) == 0 {
+		return models.Bounds{}
+	}
+	b := models.Bounds{MinLat: geometry[0].Lat, MaxLat: geometry[0].Lat, MinLon: geometry[0].Lon, MaxLon: geometry[0].Lon}
+	for _, p := range geometry[1:] {
+		b.MinLat = math.Min(b.MinLat, p.Lat)
+		b.MaxLat = math.Max(b.MaxLat, p.Lat)
+		b.MinLon = math.Min(b.MinLon, p.Lon)
+		b.MaxLon = math.Max(b.MaxLon, p.Lon)
+	}
+	const metersPerDegreeLat = 111_320.0
+	padLat := routeMatchDistanceMeters / metersPerDegreeLat
+	widest := math.Max(math.Abs(b.MinLat), math.Abs(b.MaxLat))
+	padLon := routeMatchDistanceMeters / (metersPerDegreeLat * math.Cos(degreesToRadians(widest)))
+	b.MinLat -= padLat
+	b.MaxLat += padLat
+	b.MinLon -= padLon
+	b.MaxLon += padLon
+	return b
+}
+
 // directionConeHalfAngleDegrees is how far the route's heading may drift from
 // a service's signed direction before we decide it serves the other
 // carriageway. Motorways bend, so the cones are wide.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/BigRedS/mso-planner/internal/models"
 	"github.com/jackc/pgx/v5"
 	"net/url"
 	"os"
@@ -558,5 +559,52 @@ func TestPrunePlaceSearch(t *testing.T) {
 	}
 	if want := []string{"new hit", "new miss"}; !reflect.DeepEqual(left, want) {
 		t.Errorf("left %q, want %q", left, want)
+	}
+}
+
+// TestListServicesNear checks the route-surroundings filter keeps services
+// inside the box whatever road they're filed under (MSO files some under a
+// different road from the one a route reports), and drops those outside it
+// or without coordinates.
+func TestListServicesNear(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []struct {
+		slug, road string
+		lat, lon   any
+	}{
+		{"inside-m1", "M1", 52.5, -1.0},
+		{"inside-filed-as-a42", "A42", 52.6, -1.02},
+		{"outside", "M1", 54.0, -1.0},
+		{"no-coords", "M1", nil, nil},
+	} {
+		var id int64
+		if err := p.pool.QueryRow(ctx, `
+			INSERT INTO service_areas (slug, name, mso_url, road, direction, latitude, longitude)
+			VALUES ($1, $1, 'https://example.com/'||$1, $2, 'both', $3, $4) RETURNING id
+		`, s.slug, s.road, s.lat, s.lon).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO facilities (service_area_id) VALUES ($1)`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO service_roads (service_area_id, road) VALUES ($1, $2)`, id, s.road); err != nil {
+			t.Fatal(err)
+		}
+	}
+	box := models.Bounds{MinLat: 52, MaxLat: 53, MinLon: -1.5, MaxLon: -0.5}
+	got := listSlugs(t, p, ListServicesOptions{Near: &box})
+	if want := []string{"inside-filed-as-a42", "inside-m1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := listSlugs(t, p, ListServicesOptions{}); len(got) != 4 {
+		t.Errorf("without a box: %d services, want all 4", len(got))
 	}
 }
