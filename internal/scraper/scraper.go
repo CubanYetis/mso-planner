@@ -15,10 +15,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/gocolly/colly/v2"
 	"github.com/gocolly/colly/v2/extensions"
 
@@ -65,7 +67,7 @@ func Run(ctx context.Context, cfg geo.Config, gc *geo.Geocoder, onService OnServ
 		if isRoadLink(href) {
 			roads = append(roads, models.RoadIndex{
 				Road: e.Text,
-				URL:  baseURL + href,
+				URL:  absoluteURL(href),
 			})
 		}
 	})
@@ -81,33 +83,9 @@ func Run(ctx context.Context, cfg geo.Config, gc *geo.Geocoder, onService OnServ
 
 	roadCollector := newCollector(cfg)
 
-	roadCollector.OnHTML("table tr", func(e *colly.HTMLElement) {
-		// Each road page has a table: | Services | Location | Operator | Rating | ...
-		// First row is headers, skip it.
-		nameLink := e.DOM.Find("td:nth-child(1) a")
-		if nameLink.Length() == 0 {
-			return
-		}
-
-		name := strings.TrimSpace(nameLink.Text())
-		href, _ := nameLink.Attr("href")
-		location := strings.TrimSpace(e.DOM.Find("td:nth-child(2)").Text())
-		operator := strings.TrimSpace(e.DOM.Find("td:nth-child(3)").Text())
-		rating := strings.TrimSpace(e.DOM.Find("td:nth-child(4)").Text())
-
-		// The road is embedded in the URL we're currently visiting, passed via context
-		road := e.Request.Ctx.Get("road")
-
-		if name != "" && href != "" {
-			listings = append(listings, models.RoadListing{
-				Name:     name,
-				URL:      baseURL + href,
-				Location: location,
-				Operator: operator,
-				Rating:   rating,
-				Road:     road,
-			})
-		}
+	roadCollector.OnHTML("body", func(e *colly.HTMLElement) {
+		// The road being visited is passed in the request's context.
+		listings = append(listings, parseRoadPage(e.DOM, e.Request.Ctx.Get("road"))...)
 	})
 
 	for _, road := range roads {
@@ -222,19 +200,22 @@ func buildServiceArea(ctx context.Context, e *colly.HTMLElement, listing models.
 	// Geocode coordinates now so the web UI doesn't need to do this later.
 	maybeGeocodeServiceArea(ctx, gc, &sa)
 
-	// Facilities — parse the structured facility section that MSO uses.
-	// MSO pages often render these as styled <span> blocks rather than plain <li>/<p> tags.
+	// Facilities. MSO writes these as labelled runs of text ("Catering:
+	// ...", "Forecourt: ..."), usually several in one paragraph, styled
+	// with spans whose class names vary by kind of site ("forecourt" at a
+	// full service area, "forecourtprimary" where the forecourt is all
+	// there is). Splitting each paragraph's text at the labels works for
+	// all of them; reading whole paragraphs ran the sections together into
+	// one, and picking spans by class missed both the variants and the
+	// sections that aren't in a span at all.
 	var facilityLines []string
 	seen := make(map[string]bool)
-	sel := ".mw-parser-output li, .mw-parser-output p, .mw-parser-output span.forecourt, .mw-parser-output span.charging, .mw-parser-output span.amenities, .mw-parser-output span.outdoor, .mw-parser-output span.shop"
-	e.ForEach(sel, func(_ int, el *colly.HTMLElement) {
-		text := strings.TrimSpace(el.Text)
-		if !isFacilityLine(text) {
-			return
-		}
-		if !seen[text] {
-			seen[text] = true
-			facilityLines = append(facilityLines, text)
+	e.ForEach(".mw-parser-output li, .mw-parser-output p", func(_ int, el *colly.HTMLElement) {
+		for _, line := range splitFacilityText(el.Text) {
+			if !seen[line] {
+				seen[line] = true
+				facilityLines = append(facilityLines, line)
+			}
 		}
 	})
 
@@ -332,9 +313,115 @@ func parseFacilities(lines []string) models.Facilities {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// absoluteURL turns a link on an MSO page into a full URL. MSO has used
+// both relative ("/Ringwood") and absolute ("https://motorwayservices.uk/
+// Ringwood") links, and switched road pages from one to the other in
+// December 2026; prepending baseURL to an absolute link doubled it.
+func absoluteURL(href string) string {
+	if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") {
+		return href
+	}
+	return baseURL + href
+}
+
+// parseRoadPage reads the services listed on one MSO road page. MSO lays
+// these out two ways:
+//
+//   - Motorway pages: a table, one service per row:
+//     | Services | Location | Operator | Rating |
+//   - A-road pages: a heading per service linking to its page, then an
+//     intro: "A31 westbound at Ringwood, BH24 2AA<br>Rontec services."
+//     The second line sometimes carries a rating: "MFG services rated
+//     2½ stars."
+//
+// Reading only the table, as the scraper first did, found no services at
+// all on A-road pages.
+func parseRoadPage(doc *goquery.Selection, road string) []models.RoadListing {
+	var out []models.RoadListing
+
+	doc.Find("table tr").Each(func(_ int, tr *goquery.Selection) {
+		link := tr.Find("td:nth-child(1) a")
+		name := cleanText(link.Text())
+		href, _ := link.Attr("href")
+		if name == "" || href == "" {
+			return // the header row, or a row that isn't a service
+		}
+		out = append(out, models.RoadListing{
+			Name:     name,
+			URL:      absoluteURL(href),
+			Location: cleanText(tr.Find("td:nth-child(2)").Text()),
+			Operator: cleanText(tr.Find("td:nth-child(3)").Text()),
+			Rating:   cleanText(tr.Find("td:nth-child(4)").Text()),
+			Road:     road,
+		})
+	})
+
+	doc.Find("h2").Each(func(_ int, h *goquery.Selection) {
+		// Only headings followed by an intro are services; others ("See
+		// also" and the like) aren't.
+		intro := h.Next()
+		link := h.Find("a[href]").First()
+		href, _ := link.Attr("href")
+		if !intro.HasClass("intro") || href == "" {
+			return
+		}
+		name, ok := link.Attr("title")
+		if !ok || strings.TrimSpace(name) == "" {
+			name = strings.TrimSuffix(cleanText(link.Text()), " services")
+		}
+		location, operator, rating := splitIntro(intro)
+		out = append(out, models.RoadListing{
+			Name:     cleanText(name),
+			URL:      absoluteURL(href),
+			Location: location,
+			Operator: operator,
+			Rating:   rating,
+			Road:     road,
+		})
+	})
+	return out
+}
+
+// splitIntro reads an A-road page's intro block: the location line before
+// the <br>, and after it the operator and perhaps a rating ("Rontec
+// services.", "Roadchef and BP Express services rated 3 stars.").
+func splitIntro(intro *goquery.Selection) (location, operator, rating string) {
+	var lines []string
+	var line strings.Builder
+	intro.Contents().Each(func(_ int, n *goquery.Selection) {
+		if goquery.NodeName(n) == "br" {
+			lines = append(lines, line.String())
+			line.Reset()
+			return
+		}
+		line.WriteString(n.Text())
+	})
+	lines = append(lines, line.String())
+
+	location = strings.TrimSuffix(cleanText(lines[0]), ".")
+	if len(lines) > 1 {
+		rest := strings.TrimSuffix(cleanText(lines[1]), ".")
+		if before, after, found := strings.Cut(rest, " rated "); found {
+			rest, rating = before, after
+		}
+		operator = strings.TrimSpace(strings.TrimSuffix(rest, "services"))
+		// Tables join a site operator and its forecourt with "&", which the
+		// operator filter splits on; these intros say "and".
+		operator = strings.ReplaceAll(operator, " and ", " & ")
+	}
+	return location, operator, rating
+}
+
+// cleanText trims and collapses whitespace, including the non-breaking
+// spaces MSO's pages are full of (strings.Fields counts those as spaces).
+func cleanText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
 func isRoadLink(href string) bool {
-	// Road links are /M1, /A14, /A1(M), /M6_Toll etc.
+	// Road links are /M1, /A14, /A1(M), /M6_Toll etc., possibly absolute.
 	// Exclude /Map:..., /History:..., /Special:... etc.
+	href = strings.TrimPrefix(href, baseURL)
 	if strings.Contains(href, ":") {
 		return false
 	}
@@ -344,14 +431,24 @@ func isRoadLink(href string) bool {
 	return false
 }
 
-func isFacilityLine(text string) bool {
-	prefixes := []string{"Catering:", "Forecourt:", "Amenities:", "Shops:", "Charging Points:", "Outdoor Space:"}
-	for _, p := range prefixes {
-		if strings.HasPrefix(text, p) {
-			return true
+// facilityLabel matches the labels that start each facility section.
+var facilityLabel = regexp.MustCompile(`(Catering|Forecourt|Amenities|Shops|Charging Points|Outdoor Space):`)
+
+// splitFacilityText cuts text at each facility label, returning one
+// "Label: ..." line per section. Text before the first label is dropped.
+func splitFacilityText(text string) []string {
+	starts := facilityLabel.FindAllStringIndex(text, -1)
+	var lines []string
+	for i, s := range starts {
+		end := len(text)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		if line := strings.TrimSpace(text[s[0]:end]); line != "" {
+			lines = append(lines, line)
 		}
 	}
-	return false
+	return lines
 }
 
 var fuelBrands = map[string]bool{
