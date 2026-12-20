@@ -295,25 +295,55 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 		// The limit applies to the final results (see selectServices), not to the
 		// candidates: limiting by name in SQL first would spend the slots on
 		// services that the route match or the preferences then drop.
+		// The form's part of the page, so an error page still shows the
+		// search (journey, options and chosen stops) to try again with.
+		page := pageData{
+			Filters:       filters,
+			OptionsSet:    optionsSet(prefs, filters),
+			OperatorOpts:  operatorOptions(nil, filters.Operators),
+			DefaultLimit:  defaultLimit,
+			BrandGroups:   brandGroups(brands, prefs.Brands),
+			Brands:        brandNames(prefs.Brands),
+			PrefControls:  prefControls(prefs),
+			Detour:        prefs.Detour,
+			Petrol:        !prefs.CateringOnly,
+			Junction:      !prefs.MainRoadOnly,
+			StopEvery:     prefs.StopEvery,
+			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
+			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
+			Pins:          pins,
+			From:          from,
+			To:            to,
+			FromAlts:      fromAlts,
+			ToAlts:        toAlts,
+			RouteError:    routeError,
+		}
+
 		operators, err := pool.Operators(ctx)
 		if err != nil {
-			renderTemplate(w, pageData{Error: fmt.Sprintf("could not load operators: %v", err)})
+			page.Error = fmt.Sprintf("could not load operators: %v", err)
+			renderTemplate(w, page)
 			return
 		}
+		page.OperatorOpts = operatorOptions(operators, filters.Operators)
 
 		// With a route, candidates are whatever lies near it, not services on
 		// roads the route names: MSO files some services under a road other
 		// than the one a route reports (the M42's under "A42", say), and the
 		// geometry decides properly anyway (see selectServices).
 		var near *models.Bounds
+		var include []string
 		if len(route.Geometry) > 0 {
 			b := planner.RouteBounds(route.Geometry)
 			near = &b
+			// Only with a route: without one there's no itinerary for a
+			// choice to be part of, and the plain list keeps its filters.
+			include = pins
 		}
 		listed, err := pool.ListServices(ctx, db.ListServicesOptions{
 			Road:           filters.Road,
 			Near:           near,
-			Include:        pins, // chosen stops win over the filters
+			Include:        include, // chosen stops win over the filters
 			Operators:      filters.Operators,
 			AvoidOperators: filters.AvoidOperators,
 			// planner.Filter below is what decides; this only stops the SQL
@@ -323,7 +353,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 			Limit:    db.MaxListLimit,
 		})
 		if err != nil {
-			renderTemplate(w, pageData{Error: fmt.Sprintf("could not load services: %v", err)})
+			page.Error = fmt.Sprintf("could not load services: %v", err)
+			renderTemplate(w, page)
 			return
 		}
 
@@ -335,34 +366,14 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 			points = mapPoints(services, stopNumbers, itinerary)
 		}
 
-		renderTemplate(w, pageData{
-			Filters:       filters,
-			OptionsSet:    optionsSet(prefs, filters),
-			OperatorOpts:  operatorOptions(operators, filters.Operators),
-			DefaultLimit:  defaultLimit,
-			BrandGroups:   brandGroups(brands, prefs.Brands),
-			Brands:        brandNames(prefs.Brands),
-			PrefControls:  prefControls(prefs),
-			Detour:        prefs.Detour,
-			Petrol:        !prefs.CateringOnly,
-			Junction:      !prefs.MainRoadOnly,
-			DroppedPins:   dropped,
-			Pins:          pins,
-			StopEvery:     prefs.StopEvery,
-			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
-			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
-			Itinerary:     rows,
-			Arrival:       legs[len(legs)-1],
-			StopNumbers:   stopNumbers,
-			Services:      services,
-			Route:         route,
-			From:          from,
-			To:            to,
-			FromAlts:      fromAlts,
-			ToAlts:        toAlts,
-			MapPoints:     points,
-			RouteError:    routeError,
-		})
+		page.Itinerary = rows
+		page.Arrival = legs[len(legs)-1]
+		page.StopNumbers = stopNumbers
+		page.Services = services
+		page.Route = route
+		page.MapPoints = points
+		page.DroppedPins = dropped
+		renderTemplate(w, page)
 	}
 }
 
@@ -728,8 +739,16 @@ func pinsFromQuery(query url.Values, journey string) []string {
 	if query.Get("pins_for") != journey {
 		return nil
 	}
-	return uniqueNonEmpty(query["pin"])
+	pins := uniqueNonEmpty(query["pin"])
+	if len(pins) > maxPins {
+		pins = pins[:maxPins] // the page is public: bound the work a URL can ask for
+	}
+	return pins
 }
+
+// maxPins is how many chosen stops a request may carry: far more than a
+// real journey has stops, few enough that each costs next to nothing.
+const maxPins = 20
 
 // uniqueNonEmpty trims values and drops blanks and repeats, keeping order.
 func uniqueNonEmpty(values []string) []string {

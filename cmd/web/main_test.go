@@ -893,10 +893,11 @@ func TestTemplateStopPicks(t *testing.T) {
 	}
 }
 
-// TestTemplateKeepsPinsWithoutItinerary is a regression test: when routing
+// TestTemplateKeepsPinsWithoutRoute is a regression test: when routing
 // failed there were no stop dropdowns, so trying the same journey again
-// silently dropped every chosen stop.
-func TestTemplateKeepsPinsWithoutItinerary(t *testing.T) {
+// silently dropped every chosen stop. But once a route is known, pins it
+// rejected must not be carried on (they were shown as no longer chosen).
+func TestTemplateKeepsPinsWithoutRoute(t *testing.T) {
 	render := func(data pageData) string {
 		var buf bytes.Buffer
 		if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
@@ -904,16 +905,50 @@ func TestTemplateKeepsPinsWithoutItinerary(t *testing.T) {
 		}
 		return buf.String()
 	}
+	line := []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}
+
 	page := render(pageData{Pins: []string{"woodall", "tibshelf"}, RouteError: "route error: no route"})
 	for _, slug := range []string{"woodall", "tibshelf"} {
 		if !strings.Contains(page, `<input type="hidden" name="pin" value="`+slug+`">`) {
-			t.Errorf("no hidden pin for %s", slug)
+			t.Errorf("routing failed: no hidden pin for %s", slug)
 		}
 	}
 	// With an itinerary, the dropdowns carry the pins; no hidden copies, or
 	// "Automatic" could never unpin one.
-	page = render(pageData{Pins: []string{"woodall"}, Itinerary: []itineraryRow{{Stop: planner.Stop{Service: planner.RouteService{ServiceArea: models.ServiceArea{Slug: "woodall"}}, Pinned: true}}}})
+	page = render(pageData{Pins: []string{"woodall"}, Route: routeData{Geometry: line}, Itinerary: []itineraryRow{{Stop: planner.Stop{Service: planner.RouteService{ServiceArea: models.ServiceArea{Slug: "woodall"}}, Pinned: true}}}})
 	if strings.Contains(page, `<input type="hidden" name="pin"`) {
 		t.Error("hidden pins written alongside the itinerary")
+	}
+	// A route but no itinerary (schedule off, every pin off the route): the
+	// pins were rejected, so they go.
+	page = render(pageData{Pins: []string{"far-away"}, Route: routeData{Geometry: line}, DroppedPins: []string{"Far Away"}})
+	if strings.Contains(page, `<input type="hidden" name="pin"`) {
+		t.Error("rejected pins carried on as hidden fields")
+	}
+}
+
+func TestPinsFromQueryIsCapped(t *testing.T) {
+	q := url.Values{"pins_for": {"j"}}
+	for i := 0; i < maxPins+10; i++ {
+		q.Add("pin", fmt.Sprintf("s%d", i))
+	}
+	if got := pinsFromQuery(q, "j"); len(got) != maxPins || got[0] != "s0" {
+		t.Errorf("got %d pins starting %q, want the first %d", len(got), got[0], maxPins)
+	}
+}
+
+// TestTemplateUnrankedPin checks a chosen stop the options would drop (so
+// it has no rank) doesn't show as "#0".
+func TestTemplateUnrankedPin(t *testing.T) {
+	var buf bytes.Buffer
+	data := pageData{
+		Route:    routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}},
+		Services: []planner.RouteService{{ServiceArea: models.ServiceArea{Slug: "x", Name: "X"}, Rank: 0}},
+	}
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "<td>#0") || !strings.Contains(buf.String(), ">unranked</span>") {
+		t.Error("an unranked pin should say so, not show #0")
 	}
 }

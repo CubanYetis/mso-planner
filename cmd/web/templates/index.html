@@ -125,9 +125,10 @@
       {{with .Filters.StartPick}}<input type="hidden" name="start_pick" value="{{.}}">{{end}}
       {{with .Filters.EndPick}}<input type="hidden" name="end_pick" value="{{.}}">{{end}}
       {{with .Filters.PinsFor}}<input type="hidden" name="pins_for" value="{{.}}">{{end}}
-      {{/* With an itinerary, the stop dropdowns carry the chosen stops. Without
-           one (routing failed, say), keep them here so trying again keeps them. */}}
-      {{if not .Itinerary}}{{range .Pins}}<input type="hidden" name="pin" value="{{.}}">{{end}}{{end}}
+      {{/* With a route, the stop dropdowns carry the chosen stops (and any not
+           on the route are dropped for good). Without one (routing or the
+           database failed), keep them here so trying again keeps them. */}}
+      {{if not .Route.Geometry}}{{range .Pins}}<input type="hidden" name="pin" value="{{.}}">{{end}}{{end}}
       {{/* No visible controls for these any more, but a link may set them;
            carry them so the next search keeps them. */}}
       {{with .Filters.Road}}<input type="hidden" name="road" value="{{.}}">{{end}}
@@ -258,7 +259,7 @@
             {{if $.Route.Geometry}}
             <td>{{printf "%.0f km" .AlongKM}}</td>
             <td>{{if .OnRoute}}On route{{else}}{{printf "~%.1f km" .DetourKM}}{{end}}</td>
-            <td>#{{.Rank}}{{with index $.StopNumbers .Slug}} <span class="badge">Stop {{.}}</span>{{end}}</td>
+            <td>{{if .Rank}}#{{.Rank}}{{else}}<span class="small" title="Chosen by you; your options would leave it out">unranked</span>{{end}}{{with index $.StopNumbers .Slug}} <span class="badge">Stop {{.}}</span>{{end}}</td>
             <td>{{range .Reasons}}<span class="badge">{{.}}</span> {{end}}</td>
             {{end}}
             <td>{{.Operator}}</td>
