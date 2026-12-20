@@ -733,18 +733,39 @@ func pinsFor(from, to geo.Place) string {
 }
 
 // pinsFromQuery reads the chosen stops, but only if they were chosen for
-// this journey (pins_for matches): a new From or To starts afresh. The
-// automatic stops' dropdowns send empty values, which are dropped.
+// this journey (pins_for matches): a new From or To starts afresh.
+//
+// Every stop's dropdown sends a "pin", in itinerary order: a slug for a
+// chosen stop, "" for none (a gap, or "Automatic" on a chosen one), or
+// "auto:slug" for an automatic stop left as it was. Since the planner only
+// plans after the last chosen stop, the automatic stops above a chosen one
+// are kept by pinning them too: picking stop 2 leaves stop 1 where it was.
+// Automatic stops below the last chosen one are dropped, to be replanned.
 func pinsFromQuery(query url.Values, journey string) []string {
 	if query.Get("pins_for") != journey {
 		return nil
 	}
-	pins := uniqueNonEmpty(query["pin"])
+	values := query["pin"]
+	last := -1 // the last explicitly chosen stop
+	for i, v := range values {
+		if v = strings.TrimSpace(v); v != "" && !strings.HasPrefix(v, autoPin) {
+			last = i
+		}
+	}
+	var chosen []string
+	for _, v := range values[:last+1] {
+		chosen = append(chosen, strings.TrimPrefix(strings.TrimSpace(v), autoPin))
+	}
+	pins := uniqueNonEmpty(chosen)
 	if len(pins) > maxPins {
 		pins = pins[:maxPins] // the page is public: bound the work a URL can ask for
 	}
 	return pins
 }
+
+// autoPin marks an automatic stop's dropdown value: the stop the planner
+// chose, kept only if a stop after it is chosen (see pinsFromQuery).
+const autoPin = "auto:"
 
 // maxPins is how many chosen stops a request may carry: far more than a
 // real journey has stops, few enough that each costs next to nothing.

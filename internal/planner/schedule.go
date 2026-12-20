@@ -49,12 +49,15 @@ func Schedule(services []RouteService, routeMeters float64, routeTime, every tim
 	return Plan(services, nil, routeMeters, routeTime, every)
 }
 
-// Plan is Schedule with stops the traveller has chosen ("pins"). Pins are
-// fixed points: departure, each pin in journey order and the destination
-// split the journey into segments, and Schedule's rule plans each segment
-// on its own, its end standing in for the destination. So choosing a stop
-// only replans the stops between its neighbouring pins: pick one an hour in
-// on a 2h30 schedule, and the stops after it move to 3h30, 6h, and so on.
+// Plan is Schedule with stops the traveller has chosen ("pins"). The pins
+// are the itinerary up to the last of them, exactly as chosen: nothing is
+// added before or between them, so a stop picked as "stop 1" is stop 1 even
+// if it's further in than the interval would allow. After the last pin,
+// Schedule's rule plans the rest from there: pick a stop an hour in on a
+// 2h30 schedule, and the stops after it move to 3h30, 6h, and so on.
+//
+// (The web keeps the automatic stops above a newly picked one by pinning
+// them too, so picking stop 2 leaves stop 1 as it was.)
 //
 // candidates are the filtered, ranked services stops are chosen from (see
 // Filter and Rank). pinned are services on the route the traveller chose;
@@ -87,17 +90,11 @@ func Plan(candidates, pinned []RouteService, routeMeters float64, routeTime, eve
 
 	var stops []Stop
 	start := time.Duration(0)
-	for i := 0; i <= len(pins); i++ {
-		end := routeTime
-		if i < len(pins) {
-			end = at(pins[i])
-		}
-		stops = append(stops, scheduleSegment(free, routeMeters, routeTime, start, end, every)...)
-		if i < len(pins) {
-			stops = append(stops, Stop{Target: end, At: end, Service: pins[i], Pinned: true})
-			start = end
-		}
+	for _, p := range pins {
+		stops = append(stops, Stop{Target: at(p), At: at(p), Service: p, Pinned: true})
+		start = at(p)
 	}
+	stops = append(stops, scheduleSegment(free, routeMeters, routeTime, start, routeTime, every)...)
 	addOptions(stops, free, at, routeTime)
 	return stops
 }

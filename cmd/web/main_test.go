@@ -862,7 +862,7 @@ func TestTemplateStopPicks(t *testing.T) {
 	for _, want := range []string{
 		`<option value="">Automatic (let the planner choose)</option>`, // on the pinned stop
 		`<option value="chosen" selected>1h · CHOSEN</option>`,         // pinned, unranked: no "#"
-		`<option value="" selected>AUTO (automatic)</option>`,          // the automatic stop
+		`<option value="auto:auto" selected>AUTO (automatic)</option>`, // the automatic stop
 		`<option value="" selected>Choose a stop here…</option>`,       // the gap
 		`<option value="other">2h30 · OTHER · #2</option>`,
 		`<span class="badge">your pick</span>`,
@@ -950,5 +950,31 @@ func TestTemplateUnrankedPin(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "<td>#0") || !strings.Contains(buf.String(), ">unranked</span>") {
 		t.Error("an unranked pin should say so, not show #0")
+	}
+}
+
+// TestPinsFromQueryLocksStopsAbove checks the rule that makes a pick in
+// stop N's dropdown mean "this is stop N": automatic stops above a chosen
+// one are pinned as they were, those below it are replanned.
+func TestPinsFromQueryLocksStopsAbove(t *testing.T) {
+	tests := []struct {
+		name string
+		pins []string // as the dropdowns send them, in itinerary order
+		want []string
+	}{
+		{"nothing chosen", []string{"auto:a", "auto:b", ""}, nil},
+		{"stop 1 chosen: the rest replanned", []string{"x", "auto:b", "auto:c"}, []string{"x"}},
+		{"stop 2 chosen: stop 1 kept, stop 3 replanned", []string{"auto:a", "x", "auto:c"}, []string{"a", "x"}},
+		{"gaps send nothing", []string{"auto:a", "", "x"}, []string{"a", "x"}},
+		{"several chosen", []string{"auto:a", "x", "auto:c", "y", "auto:e"}, []string{"a", "x", "c", "y"}},
+		{"hidden fields (plain slugs) still work", []string{"x", "y"}, []string{"x", "y"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := url.Values{"pins_for": {"j"}, "pin": tt.pins}
+			if got := pinsFromQuery(q, "j"); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
