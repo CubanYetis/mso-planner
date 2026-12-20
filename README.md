@@ -180,7 +180,8 @@ be set in Postgres, before any pod starts using it:
 kubectl -n mso-planner exec -it db-0 -- psql -U postgres
 #   \password mso_web      (or mso); it prompts, so it stays out of shell history
 kubectl apply -k deploy/k8s                           # update the Secret
-kubectl -n mso-planner rollout restart deployment/web # web picks it up
+# then restart the web as in "Day to day" below, migration first: the image
+# it pulls may need a newer schema than the database has
 ```
 
 **The scraper CronJob is suspended**, pending MSO's blessing for a weekly

@@ -333,9 +333,10 @@ func (p *Pool) UpsertServiceArea(ctx context.Context, sa models.ServiceArea) err
 // only if it still has none and its postcode and address are still the
 // ones they were geocoded from. Either can have changed since the caller
 // listed it (a scrape in the meantime may have stored MSO's own
-// coordinates, or a new postcode), and then this result is stale.
-func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug, postcode, address string, lat, lon float64) error {
-	_, err := p.pool.Exec(ctx, `
+// coordinates, or a new postcode), and then this result is stale. applied
+// says whether the coordinates were stored.
+func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug, postcode, address string, lat, lon float64) (applied bool, err error) {
+	tag, err := p.pool.Exec(ctx, `
 		UPDATE service_areas
 		SET latitude = $1, longitude = $2
 		WHERE slug = $3
@@ -343,7 +344,10 @@ func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug, postcode, add
 		  AND COALESCE(postcode, '') = $4
 		  AND COALESCE(address, '') = $5
 	`, lat, lon, slug, postcode, address)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // ListServicesMissingCoordinates returns services with no usable coordinates

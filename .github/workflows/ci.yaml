@@ -81,16 +81,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push web image
-        if: steps.fresh.outputs.current == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.web
-          push: true
-          tags: |
-            ghcr.io/${{ env.OWNER_LC }}/mso-planner-web:latest
-            ghcr.io/${{ env.OWNER_LC }}/mso-planner-web:${{ github.sha }}
+      # Scraper first: it carries the migrations. Then whenever :latest web
+      # is a given release, :latest scraper is that release or newer, so the
+      # migrate Job never applies an older schema than the web expects
+      # (migrations only add, so newer is always safe).
       - name: Build and push scraper image
         if: steps.fresh.outputs.current == 'true'
         uses: docker/build-push-action@v6
@@ -101,3 +95,13 @@ jobs:
           tags: |
             ghcr.io/${{ env.OWNER_LC }}/mso-planner-scraper:latest
             ghcr.io/${{ env.OWNER_LC }}/mso-planner-scraper:${{ github.sha }}
+      - name: Build and push web image
+        if: steps.fresh.outputs.current == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.web
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER_LC }}/mso-planner-web:latest
+            ghcr.io/${{ env.OWNER_LC }}/mso-planner-web:${{ github.sha }}

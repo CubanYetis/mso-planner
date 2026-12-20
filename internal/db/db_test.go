@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/BigRedS/mso-planner/internal/models"
 	"github.com/jackc/pgx/v5"
@@ -672,8 +673,12 @@ func TestUpdateServiceCoordinatesOnlyFillsGaps(t *testing.T) {
 		}
 	}
 	for _, slug := range []string{"located", "missing"} {
-		if err := p.UpdateServiceCoordinates(ctx, slug, "", "", 1, 1); err != nil {
+		applied, err := p.UpdateServiceCoordinates(ctx, slug, "", "", 1, 1)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if applied != (slug == "missing") {
+			t.Errorf("%s: applied = %v", slug, applied)
 		}
 	}
 	got := map[string][2]float64{}
@@ -711,7 +716,7 @@ func TestMigrateGivesUpOnLockedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Rollback(ctx) //nolint:errcheck
+	t.Cleanup(func() { rollback(t, holder) })
 	if _, err := holder.Exec(ctx, `LOCK TABLE service_areas IN ACCESS SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
@@ -762,12 +767,15 @@ func TestMigrateRidesOutBriefLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Release the lock however the test ends, so p.Close doesn't wait on
+	// the connection; the goroutine below normally does it first.
+	t.Cleanup(func() { rollback(t, holder) })
 	if _, err := holder.Exec(ctx, `LOCK TABLE service_areas IN ACCESS SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
 		time.Sleep(migrateLockTimeout + time.Second)
-		holder.Rollback(context.Background()) //nolint:errcheck
+		rollback(t, holder)
 	}()
 
 	if err := p.Migrate(ctx); err != nil {
@@ -800,10 +808,28 @@ func TestUpdateServiceCoordinatesSkipsChangedInput(t *testing.T) {
 	if err := p.UpsertServiceArea(ctx, sa); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.UpdateServiceCoordinates(ctx, listed[0].Slug, listed[0].Postcode, listed[0].Address, 1, 1); err != nil {
+	applied, err := p.UpdateServiceCoordinates(ctx, listed[0].Slug, listed[0].Postcode, listed[0].Address, 1, 1)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if still, _ := p.ListServicesMissingCoordinates(ctx); len(still) != 1 {
+	if applied {
+		t.Error("reported the stale write as applied")
+	}
+	still, err := p.ListServicesMissingCoordinates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(still) != 1 {
 		t.Error("coordinates for the old postcode were stored against the new one")
+	}
+}
+
+// rollback ends a test's transaction with a deadline, so a database that
+// stops replying can't hang cleanup; rolling back twice is fine.
+func rollback(t *testing.T, tx pgx.Tx) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("rolling back: %v", err)
 	}
 }
