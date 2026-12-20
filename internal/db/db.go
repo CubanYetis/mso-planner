@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/BigRedS/mso-planner/internal/models"
@@ -99,9 +100,11 @@ func (p *Pool) Migrate(ctx context.Context) error {
 
 	// Don't queue indefinitely behind other transactions for the table
 	// locks schema changes take (even a no-op ADD COLUMN IF NOT EXISTS takes
-	// one): fail instead, and let the caller run again. Set after taking the
-	// advisory lock, so waiting for another migrator isn't cut short, and
-	// reset before the connection goes back to the pool.
+	// one): give up on each wait after a short while and try again, a few
+	// times, so a brief lock (a data load, say) is ridden out but a stuck
+	// one fails. Set after taking the advisory lock, so waiting for another
+	// migrator isn't cut short, and reset before the connection goes back
+	// to the pool.
 	if _, err := conn.Exec(ctx, fmt.Sprintf("SET lock_timeout = '%dms'", migrateLockTimeout.Milliseconds())); err != nil {
 		return fmt.Errorf("setting lock timeout: %w", err)
 	}
@@ -114,16 +117,32 @@ func (p *Pool) Migrate(ctx context.Context) error {
 	}()
 
 	for _, stmt := range schema {
-		if _, err := conn.Exec(ctx, stmt); err != nil {
+		var err error
+		for attempt := 1; attempt <= migrateLockAttempts; attempt++ {
+			if _, err = conn.Exec(ctx, stmt); !isLockTimeout(err) {
+				break
+			}
+		}
+		if err != nil {
 			return fmt.Errorf("applying schema: %w\n%s", err, stmt)
 		}
 	}
 	return nil
 }
 
-// migrateLockTimeout bounds how long one schema statement waits for its
-// table lock; see Migrate.
-const migrateLockTimeout = 5 * time.Second
+// A schema statement waits up to migrateLockTimeout for its table lock, and
+// is tried migrateLockAttempts times; see Migrate.
+const (
+	migrateLockTimeout  = 2 * time.Second
+	migrateLockAttempts = 5
+)
+
+// isLockTimeout reports whether err is Postgres giving up on a lock wait
+// (lock_timeout), rather than any other failure.
+func isLockTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03" // lock_not_available
+}
 
 // schema is applied one statement at a time; see Migrate for why.
 var schema = []string{
@@ -310,17 +329,20 @@ func (p *Pool) UpsertServiceArea(ctx context.Context, sa models.ServiceArea) err
 	return tx.Commit(ctx)
 }
 
-// UpdateServiceCoordinates stores geocoded coordinates for the service with
-// the given slug.
-func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug string, lat, lon float64) error {
+// UpdateServiceCoordinates stores geocoded coordinates for a service, but
+// only if it still has none and its postcode and address are still the
+// ones they were geocoded from. Either can have changed since the caller
+// listed it (a scrape in the meantime may have stored MSO's own
+// coordinates, or a new postcode), and then this result is stale.
+func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug, postcode, address string, lat, lon float64) error {
 	_, err := p.pool.Exec(ctx, `
 		UPDATE service_areas
 		SET latitude = $1, longitude = $2
 		WHERE slug = $3
-		  -- Only fill a gap: if the scraper has since stored MSO's own
-		  -- coordinates, they're better than a geocoded guess.
 		  AND (latitude IS NULL OR longitude IS NULL OR (latitude = 0 AND longitude = 0))
-	`, lat, lon, slug)
+		  AND COALESCE(postcode, '') = $4
+		  AND COALESCE(address, '') = $5
+	`, lat, lon, slug, postcode, address)
 	return err
 }
 

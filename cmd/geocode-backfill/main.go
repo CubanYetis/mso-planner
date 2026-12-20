@@ -92,7 +92,9 @@ func main() {
 			continue
 		}
 		updateCtx, cancelUpdate := context.WithTimeout(context.Background(), dbTimeout)
-		err = pool.UpdateServiceCoordinates(updateCtx, sa.Slug, lat, lon)
+		// Passing what was geocoded, so a service whose postcode or address
+		// changed meanwhile isn't given coordinates for the old one.
+		err = pool.UpdateServiceCoordinates(updateCtx, sa.Slug, sa.Postcode, sa.Address, lat, lon)
 		cancelUpdate()
 		if err != nil {
 			log.Printf("%s: storing coordinates failed: %v", sa.Slug, err)

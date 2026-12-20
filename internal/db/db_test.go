@@ -672,7 +672,7 @@ func TestUpdateServiceCoordinatesOnlyFillsGaps(t *testing.T) {
 		}
 	}
 	for _, slug := range []string{"located", "missing"} {
-		if err := p.UpdateServiceCoordinates(ctx, slug, 1, 1); err != nil {
+		if err := p.UpdateServiceCoordinates(ctx, slug, "", "", 1, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -721,16 +721,89 @@ func TestMigrateGivesUpOnLockedTable(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "lock timeout") {
 		t.Fatalf("Migrate err = %v, want a lock timeout", err)
 	}
-	if took := time.Since(start); took > migrateLockTimeout+5*time.Second {
-		t.Errorf("gave up after %v, want about %v", took, migrateLockTimeout)
+	want := migrateLockTimeout * migrateLockAttempts
+	if took := time.Since(start); took < want || took > want+5*time.Second {
+		t.Errorf("gave up after %v, want about %v (every attempt waited out)", took, want)
 	}
 
-	// The connection goes back to the pool without the timeout set.
-	var setting string
-	if err := p.pool.QueryRow(ctx, `SHOW lock_timeout`).Scan(&setting); err != nil {
+	// Connections go back to the pool without the timeout set. pgxpool
+	// doesn't say which one Migrate used, so check every idle one.
+	conns := p.pool.AcquireAllIdle(ctx)
+	if len(conns) == 0 {
+		t.Fatal("no idle pool connection to check")
+	}
+	for _, c := range conns {
+		var setting string
+		err := c.QueryRow(ctx, `SHOW lock_timeout`).Scan(&setting)
+		c.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setting != "0" {
+			t.Errorf("pool connection left with lock_timeout = %q", setting)
+		}
+	}
+}
+
+// TestMigrateRidesOutBriefLock checks a lock held for a few seconds (longer
+// than one wait, shorter than all of them) only delays Migrate.
+func TestMigrateRidesOutBriefLock(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if setting != "0" {
-		t.Errorf("pool connection left with lock_timeout = %q", setting)
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	holder, err := p.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `LOCK TABLE service_areas IN ACCESS SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(migrateLockTimeout + time.Second)
+		holder.Rollback(context.Background()) //nolint:errcheck
+	}()
+
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate failed behind a brief lock: %v", err)
+	}
+}
+
+// TestUpdateServiceCoordinatesSkipsChangedInput checks a geocode made for a
+// postcode that has since changed isn't stored against the new one.
+func TestUpdateServiceCoordinatesSkipsChangedInput(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sa := models.ServiceArea{Slug: "moved", Name: "Moved", MSOURL: "https://example.com/m", Road: "M1", Direction: "both", Postcode: "AB1 2CD"}
+	if err := p.UpsertServiceArea(ctx, sa); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := p.ListServicesMissingCoordinates(ctx)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("listed %v, %v", listed, err)
+	}
+	// A scrape changes the postcode before the backfill writes its result.
+	sa.Postcode = "XY9 8ZW"
+	if err := p.UpsertServiceArea(ctx, sa); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.UpdateServiceCoordinates(ctx, listed[0].Slug, listed[0].Postcode, listed[0].Address, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if still, _ := p.ListServicesMissingCoordinates(ctx); len(still) != 1 {
+		t.Error("coordinates for the old postcode were stored against the new one")
 	}
 }
