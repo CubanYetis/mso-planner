@@ -508,7 +508,10 @@ type ListServicesOptions struct {
 	Road string
 	// Near, if set, keeps only services with coordinates inside this box
 	// (a route's surroundings; see planner.RouteBounds).
-	Near      *models.Bounds
+	Near *models.Bounds
+	// Include lists services (by slug) to return whatever the other options
+	// say: stops the traveller chose, which win over their filters.
+	Include   []string
 	Operators []string // matched as operatorNames does
 	// AvoidOperators drops services run by any of Operators, instead of
 	// keeping only those. Services with no operator are never dropped.
@@ -597,8 +600,13 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 	} else if opts.Limit > MaxListLimit {
 		opts.Limit = MaxListLimit
 	}
+	where := strings.Join(clauses, " AND ")
+	if len(opts.Include) > 0 {
+		args = append(args, opts.Include)
+		where = fmt.Sprintf("(%s) OR sa.slug = ANY($%d)", where, len(args))
+	}
 	args = append(args, opts.Limit)
-	query += " WHERE " + strings.Join(clauses, " AND ") + fmt.Sprintf(" ORDER BY sa.name LIMIT $%d", len(args))
+	query += " WHERE " + where + fmt.Sprintf(" ORDER BY sa.name LIMIT $%d", len(args))
 
 	rows, err := p.pool.Query(ctx, query, args...)
 	if err != nil {

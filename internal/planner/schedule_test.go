@@ -194,3 +194,155 @@ func TestScheduleNeverDrivesTooLong(t *testing.T) {
 		}
 	}
 }
+
+// everyQuarterHour is a 700 km, 7 h route (100 km/h) with a service every
+// 25 km (15 minutes), the earlier the better ranked, so each window's pick
+// is its earliest service: plans are easy to predict.
+func everyQuarterHour() (services []RouteService, routeMeters float64, routeTime time.Duration) {
+	for i, km := 0, 25.0; km < 700; i, km = i+1, km+25 {
+		services = append(services, at(fmt.Sprintf("s%03.0f", km), km, i+1))
+	}
+	return services, 700_000, 7 * time.Hour
+}
+
+// byName finds services by slug, for pinning.
+func byName(services []RouteService, slugs ...string) []RouteService {
+	var out []RouteService
+	for _, slug := range slugs {
+		for _, s := range services {
+			if s.Slug == slug {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func describePlan(stops []Stop) []string {
+	var out []string
+	for _, s := range stops {
+		switch {
+		case s.Gap:
+			out = append(out, "gap@"+s.At.String())
+		case s.Pinned:
+			out = append(out, "pin:"+s.Service.Slug+"@"+s.At.String())
+		default:
+			out = append(out, s.Service.Slug+"@"+s.At.String())
+		}
+	}
+	return out
+}
+
+func TestPlan(t *testing.T) {
+	services, meters, routeTime := everyQuarterHour()
+	every := 150 * time.Minute // ±37.5 min windows
+	tests := []struct {
+		name string
+		pins []string
+		want []string
+	}{
+		{
+			// Targets 2h30 then 4h30 (from the 2h stop); the window's
+			// earliest service wins. 6h30's window holds the destination.
+			name: "no pins is Schedule",
+			want: []string{"s200@2h0m0s", "s400@4h0m0s"},
+		},
+		{
+			// The example that motivated this: picking a stop an hour in
+			// replans everything after it from there (3h30, then 5h30).
+			name: "a pin an hour in replans the rest",
+			pins: []string{"s100"},
+			want: []string{"pin:s100@1h0m0s", "s300@3h0m0s", "s500@5h0m0s"},
+		},
+		{
+			// Only the stops between neighbouring pins change: before the
+			// 4h pin the plan is as without it.
+			name: "a later pin keeps the stops before it",
+			pins: []string{"s450"},
+			want: []string{"s200@2h0m0s", "pin:s450@4h30m0s"},
+		},
+		{
+			name: "pins come out in journey order whatever order they're given",
+			pins: []string{"s600", "s100", "s100"},
+			want: []string{"pin:s100@1h0m0s", "s300@3h0m0s", "pin:s600@6h0m0s"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := describePlan(Plan(services, byName(services, tt.pins...), meters, routeTime, every))
+			if strings.Join(got, " ") != strings.Join(tt.want, " ") {
+				t.Errorf("got  %v\nwant %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPlanWithoutSchedule(t *testing.T) {
+	services, meters, routeTime := everyQuarterHour()
+	got := describePlan(Plan(services, byName(services, "s300"), meters, routeTime, 0))
+	if want := []string{"pin:s300@3h0m0s"}; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("no schedule, one pin: got %v, want %v", got, want)
+	}
+	if got := Plan(services, nil, meters, routeTime, 0); got != nil {
+		t.Errorf("no schedule, no pins: got %v, want nothing", describePlan(got))
+	}
+}
+
+// TestPlanGapsWithinSegment checks gaps are still reported, per segment.
+func TestPlanGapsWithinSegment(t *testing.T) {
+	services := []RouteService{at("early", 100, 1), at("late", 650, 2)}
+	got := describePlan(Plan(services, byName(services, "early"), 700_000, 7*time.Hour, 2*time.Hour))
+	want := []string{"pin:early@1h0m0s", "gap@3h0m0s", "gap@5h0m0s"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// TestPlanOptions checks each stop offers everything between its
+// neighbouring pins, in journey order, including itself.
+func TestPlanOptions(t *testing.T) {
+	services, meters, routeTime := everyQuarterHour()
+	stops := Plan(services, byName(services, "s100", "s500"), meters, routeTime, 150*time.Minute)
+	optionSlugs := func(s Stop) []string {
+		var out []string
+		for _, o := range s.Options {
+			out = append(out, o.Service.Slug)
+		}
+		return out
+	}
+	// Plan: pin s100 @1h, s300 @3h (between the pins), pin s500 @5h, then
+	// nothing (7h is within 7h30's window).
+	if got := describePlan(stops); strings.Join(got, " ") != "pin:s100@1h0m0s s300@3h0m0s pin:s500@5h0m0s" {
+		t.Fatalf("plan = %v", got)
+	}
+	first := optionSlugs(stops[0]) // departure .. next pin (s500), so 25..475 km
+	if len(first) != 19 || first[0] != "s025" || first[18] != "s475" {
+		t.Errorf("first pin's options = %v, want s025..s475 (itself included, s500 not)", first)
+	}
+	middle := optionSlugs(stops[1]) // between the two pins: 125..475 km
+	if len(middle) != 15 || middle[0] != "s125" || middle[14] != "s475" {
+		t.Errorf("middle stop's options = %v, want s125..s475", middle)
+	}
+	last := optionSlugs(stops[2]) // previous pin (s100) .. destination
+	if len(last) != 23 || last[0] != "s125" || last[len(last)-1] != "s675" {
+		t.Errorf("last pin's options = %v, want s125..s675", last)
+	}
+	for _, s := range stops {
+		for i := 1; i < len(s.Options); i++ {
+			if s.Options[i].At < s.Options[i-1].At {
+				t.Fatalf("options out of journey order: %v", optionSlugs(s))
+			}
+		}
+	}
+}
+
+// TestPlanPinsSkipFilters checks a pinned service the filters dropped (so
+// not among the candidates) is still planned around.
+func TestPlanPinsSkipFilters(t *testing.T) {
+	candidates := []RouteService{at("a", 300, 1), at("b", 500, 2)}
+	filteredOut := at("chosen-anyway", 100, 0)
+	got := describePlan(Plan(candidates, []RouteService{filteredOut}, 600_000, 6*time.Hour, 2*time.Hour))
+	if want := "pin:chosen-anyway@1h0m0s a@3h0m0s b@5h0m0s"; strings.Join(got, " ") != want {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

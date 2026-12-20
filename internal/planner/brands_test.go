@@ -124,3 +124,19 @@ func TestFilterCateringOnly(t *testing.T) {
 		t.Errorf("by default (the zero value): got %v, want all 3", got)
 	}
 }
+
+func TestFilterMainRoadOnly(t *testing.T) {
+	yes, no := true, false
+	mk := func(slug string, online *bool) RouteService {
+		s := svc(slug, 0, models.Facilities{})
+		s.Online = online
+		return s
+	}
+	services := []RouteService{mk("on-carriageway", &yes), mk("at-junction", &no), mk("unclassified", nil)}
+	if got, want := slugs(Filter(services, Preferences{MainRoadOnly: true})), []string{"on-carriageway", "unclassified"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("main road only: got %v, want %v", got, want)
+	}
+	if got := slugs(Filter(services, Preferences{})); len(got) != 3 {
+		t.Errorf("by default (the zero value): got %v, want all 3", got)
+	}
+}

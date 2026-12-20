@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -70,6 +71,10 @@ type searchFilters struct {
 	// alternatives offered, as formatPick writes it; see parsePick.
 	StartPick string
 	EndPick   string
+
+	// PinsFor ties chosen stops to the journey they were chosen for (see
+	// pinsFor): pins are only honoured while From and To are unchanged.
+	PinsFor string
 }
 
 type routeData struct {
@@ -102,7 +107,9 @@ type pageData struct {
 	Brands        []string // chosen brands, for the dropdown's heading
 	PrefControls  []prefControl
 	Detour        bool
-	Petrol        bool // include petrol-station stops (the opt-in checkbox)
+	Petrol        bool     // include petrol-station stops (the opt-in checkbox)
+	Junction      bool     // include services at junctions (the opt-in checkbox)
+	DroppedPins   []string // chosen stops not on this route, by name
 	StopEvery     time.Duration
 	StopEveryOpts []option
 	StopSlack     time.Duration // how far either side of a target a stop may be
@@ -240,6 +247,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 		var route routeData
 		var routeError string
 		var from, to endpoint
+		var pins []string // stops the traveller chose, by slug
 		var fromAlts, toAlts []altLink
 		if filters.Start != "" && filters.End != "" {
 			var fromErr, toErr error
@@ -258,10 +266,22 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 			default:
 				// Show what was matched, and keep it on the next search.
 				// Done before routing, so that if the best match can't be
-				// routed to, the alternatives are still offered.
+				// routed to, the alternatives are still offered. A place
+				// with no label (Nominatim gave no name) keeps what was
+				// typed, rather than blanking the box.
+				if from.Place.Label == "" {
+					from.Place.Label = filters.Start
+				}
+				if to.Place.Label == "" {
+					to.Place.Label = filters.End
+				}
 				filters.Start, filters.StartPick = from.Place.Label, formatPick(from.Place)
 				filters.End, filters.EndPick = to.Place.Label, formatPick(to.Place)
 				fromAlts, toAlts = altLinks(r.URL.Query(), filters, from, to)
+				// Chosen stops belong to this journey: a new From or To
+				// (including via a "Not this?" link) starts afresh.
+				filters.PinsFor = pinsFor(from.Place, to.Place)
+				pins = pinsFromQuery(r.URL.Query(), filters.PinsFor)
 
 				var err error
 				route, err = planRoute(ctx, rt, from.Place, to.Place)
@@ -292,6 +312,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 		listed, err := pool.ListServices(ctx, db.ListServicesOptions{
 			Road:           filters.Road,
 			Near:           near,
+			Include:        pins, // chosen stops win over the filters
 			Operators:      filters.Operators,
 			AvoidOperators: filters.AvoidOperators,
 			// planner.Filter below is what decides; this only stops the SQL
@@ -305,7 +326,7 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 			return
 		}
 
-		services, itinerary := selectServices(listed, route, prefs, filters.Limit)
+		services, itinerary, dropped := selectServices(listed, route, prefs, filters.Limit, pins)
 		legs := planner.Legs(itinerary, route.Distance, route.Time())
 		rows, stopNumbers := numberStops(itinerary, legs)
 		var points []mapPoint
@@ -323,6 +344,8 @@ func makeHandler(pool *db.Pool, gc *geo.Geocoder, rt *geo.Router, brands []plann
 			PrefControls:  prefControls(prefs),
 			Detour:        prefs.Detour,
 			Petrol:        !prefs.CateringOnly,
+			Junction:      !prefs.MainRoadOnly,
+			DroppedPins:   dropped,
 			StopEvery:     prefs.StopEvery,
 			StopEveryOpts: stopEveryOptions(prefs.StopEvery),
 			StopSlack:     planner.ScheduleSlack(prefs.StopEvery),
@@ -393,6 +416,8 @@ func parsePreferences(query url.Values, brands []planner.Brand) planner.Preferen
 		// A checkbox to opt in, so the default (hide petrol stations) needs
 		// nothing in the URL: browsers send nothing for an unticked box.
 		CateringOnly: query.Get("petrol") != "on",
+		// Opt-in for the same reason.
+		MainRoadOnly: query.Get("junction") != "on",
 		Detour:       query.Get("detour") == "on",
 
 		StopEvery: parseStopEvery(query.Get("every")),
@@ -615,8 +640,9 @@ func renderTemplate(w http.ResponseWriter, data pageData) {
 	}
 }
 
-// selectServices turns the candidate services into the table's rows, applying
-// limit last so that it can't cut anything the earlier steps would have kept.
+// selectServices turns the candidate services into the table's rows and the
+// itinerary, applying limit last so that it can't cut anything the earlier
+// steps would have kept.
 //
 // With a route, only the honest answer will do: if nothing matches, the table
 // is empty rather than silently reverting to the unfiltered road list.
@@ -625,35 +651,111 @@ func renderTemplate(w http.ResponseWriter, data pageData) {
 // appear. The survivors are ranked and the limit keeps the best-ranked, still
 // in journey order. Without a route, the first limit survivors are kept.
 //
-// The itinerary is planned from every ranked survivor, before the limit, and
-// the stops it chooses are always kept in the table so it can point at them.
-func selectServices(listed []models.ServiceArea, route routeData, prefs planner.Preferences, limit int) ([]planner.RouteService, []planner.Stop) {
+// pins are stops the traveller chose (by slug); the itinerary is planned
+// around them (see planner.Plan), even if the filters would have dropped
+// them. Pins not near this route are left out, and returned by name as
+// dropped so the page can say so. The itinerary is planned from every ranked
+// survivor, before the limit, and its stops are always kept in the table.
+func selectServices(listed []models.ServiceArea, route routeData, prefs planner.Preferences, limit int, pins []string) ([]planner.RouteService, []planner.Stop, []string) {
 	if len(route.Geometry) == 0 {
 		services := planner.Filter(wrapServices(listed), prefs)
 		if len(services) > limit {
 			services = services[:limit]
 		}
-		return services, nil
+		return services, nil, nil
 	}
 
-	services := planner.Rank(planner.Filter(planner.ServicesNearRoute(listed, route.Geometry), prefs), prefs)
-	itinerary := planner.Schedule(services, route.Distance, route.Time(), prefs.StopEvery)
+	near := planner.ServicesNearRoute(listed, route.Geometry)
+	services := planner.Rank(planner.Filter(near, prefs), prefs)
+	pinned, dropped := findPins(pins, services, near, listed)
+	itinerary := planner.Plan(services, pinned, route.Distance, route.Time(), prefs.StopEvery)
 
-	scheduled := map[string]bool{}
+	inItinerary := map[string]bool{}
 	for _, st := range itinerary {
 		if !st.Gap {
-			scheduled[st.Service.Slug] = true
+			inItinerary[st.Service.Slug] = true
 		}
 	}
 	var rows []planner.RouteService
+	inRows := map[string]bool{}
 	for _, s := range services {
 		// Ranks are distinct, 1..len, so this keeps exactly limit of them,
-		// plus any scheduled stops ranked below that.
-		if s.Rank <= limit || scheduled[s.Slug] {
+		// plus any itinerary stops ranked below that.
+		if s.Rank <= limit || inItinerary[s.Slug] {
 			rows = append(rows, s)
+			inRows[s.Slug] = true
 		}
 	}
-	return rows, itinerary
+	// Pins the filters dropped aren't among services; list them too.
+	for _, p := range pinned {
+		if !inRows[p.Slug] {
+			rows = append(rows, p)
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].AlongMeters < rows[j].AlongMeters })
+	return rows, itinerary, dropped
+}
+
+// findPins looks up each chosen slug among the route's services: the
+// ranked copy if the filters kept it (so it has its rank and badges),
+// otherwise the unfiltered one. A slug not near the route at all is
+// returned in dropped, by name if the database knows it.
+func findPins(pins []string, ranked, near []planner.RouteService, listed []models.ServiceArea) (pinned []planner.RouteService, dropped []string) {
+	find := func(list []planner.RouteService, slug string) (planner.RouteService, bool) {
+		for _, s := range list {
+			if s.Slug == slug {
+				return s, true
+			}
+		}
+		return planner.RouteService{}, false
+	}
+	for _, slug := range pins {
+		if s, ok := find(ranked, slug); ok {
+			pinned = append(pinned, s)
+			continue
+		}
+		if s, ok := find(near, slug); ok {
+			pinned = append(pinned, s)
+			continue
+		}
+		name := slug
+		for _, sa := range listed {
+			if sa.Slug == slug {
+				name = sa.Name
+			}
+		}
+		dropped = append(dropped, name)
+	}
+	return pinned, dropped
+}
+
+// pinsFor identifies a journey by its two ends, as resolved (see
+// formatPick), so chosen stops can be tied to it.
+func pinsFor(from, to geo.Place) string {
+	return formatPick(from) + "|" + formatPick(to)
+}
+
+// pinsFromQuery reads the chosen stops, but only if they were chosen for
+// this journey (pins_for matches): a new From or To starts afresh. The
+// automatic stops' dropdowns send empty values, which are dropped.
+func pinsFromQuery(query url.Values, journey string) []string {
+	if query.Get("pins_for") != journey {
+		return nil
+	}
+	return uniqueNonEmpty(query["pin"])
+}
+
+// uniqueNonEmpty trims values and drops blanks and repeats, keeping order.
+func uniqueNonEmpty(values []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range nonEmpty(values) {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // parseBrands looks up the brand names it recognises in brands, each once,
@@ -775,6 +877,9 @@ func optionsSet(prefs planner.Preferences, filters searchFilters) []string {
 	}
 	if !prefs.CateringOnly {
 		out = append(out, "petrol stations")
+	}
+	if !prefs.MainRoadOnly {
+		out = append(out, "junction services")
 	}
 	if filters.Road != "" {
 		out = append(out, "road "+filters.Road)
