@@ -21,6 +21,13 @@ type ServiceArea struct {
 	Operator  string  // e.g. "Welcome Break", "Moto", "Roadchef"
 	MSOrating float32 // 0 if unrated; MSO uses 0.5-step stars up to 5
 
+	// How the site is reached, from MSO's infobox and categories. Recorded
+	// for filtering later (e.g. services off the main road).
+	Online             *bool    // true: on the carriageway, reached only from it ("Online services"); false: off it, at a junction ("Offline services"); nil: MSO doesn't say
+	AlsoAccessibleFrom []string // other roads MSO says can reach it, e.g. ["A4545"]
+	SiteType           string   // MSO's description, e.g. "Single site located at a junction"
+	MSOType            string   // MSO's kind of site: "motorway", "primary" (A-road), "planned", ...
+
 	// Facilities — these come from the detail page
 	Facilities Facilities
 

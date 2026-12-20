@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/BigRedS/mso-planner/internal/models"
@@ -97,12 +98,50 @@ func (p *Pool) Migrate(ctx context.Context) error {
 		}
 	}()
 
+	// Don't queue indefinitely behind other transactions for the table
+	// locks schema changes take (even a no-op ADD COLUMN IF NOT EXISTS takes
+	// one): give up on each wait after a short while and try again, a few
+	// times, so a brief lock (a data load, say) is ridden out but a stuck
+	// one fails. Set after taking the advisory lock, so waiting for another
+	// migrator isn't cut short, and reset before the connection goes back
+	// to the pool.
+	if _, err := conn.Exec(ctx, fmt.Sprintf("SET lock_timeout = '%dms'", migrateLockTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("setting lock timeout: %w", err)
+	}
+	defer func() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), unlockTimeout)
+		defer cancel()
+		// Ignoring the error: if the connection is broken, the unlock
+		// (deferred earlier, so run after this) closes it anyway.
+		_, _ = conn.Exec(resetCtx, "RESET lock_timeout")
+	}()
+
 	for _, stmt := range schema {
-		if _, err := conn.Exec(ctx, stmt); err != nil {
+		var err error
+		for attempt := 1; attempt <= migrateLockAttempts; attempt++ {
+			if _, err = conn.Exec(ctx, stmt); !isLockTimeout(err) {
+				break
+			}
+		}
+		if err != nil {
 			return fmt.Errorf("applying schema: %w\n%s", err, stmt)
 		}
 	}
 	return nil
+}
+
+// A schema statement waits up to migrateLockTimeout for its table lock, and
+// is tried migrateLockAttempts times; see Migrate.
+const (
+	migrateLockTimeout  = 2 * time.Second
+	migrateLockAttempts = 5
+)
+
+// isLockTimeout reports whether err is Postgres giving up on a lock wait
+// (lock_timeout), rather than any other failure.
+func isLockTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03" // lock_not_available
 }
 
 // schema is applied one statement at a time; see Migrate for why.
@@ -186,6 +225,11 @@ CREATE TABLE IF NOT EXISTS place_search_cache (
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_rating   ON service_areas(mso_rating);`,
 	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;`,
 	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;`,
+	// How each site is reached, from MSO's infobox (see models.ServiceArea).
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS online BOOLEAN;`,
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS also_accessible_from TEXT[];`,
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS site_type TEXT;`,
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS mso_type TEXT;`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_latlon   ON service_areas(latitude, longitude);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_roads_road     ON service_roads(road);`,
 }
@@ -203,9 +247,10 @@ func (p *Pool) UpsertServiceArea(ctx context.Context, sa models.ServiceArea) err
 	var id int64
 	err = tx.QueryRow(ctx, `
 		INSERT INTO service_areas
-			(slug, name, mso_url, road, direction, location_raw, postcode, address, latitude, longitude, operator, mso_rating, last_scraped_at)
+			(slug, name, mso_url, road, direction, location_raw, postcode, address, latitude, longitude, operator, mso_rating,
+			 online, also_accessible_from, site_type, mso_type, last_scraped_at)
 		VALUES
-			($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+			($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW())
 		ON CONFLICT (slug) DO UPDATE SET
 			name            = EXCLUDED.name,
 			mso_url         = EXCLUDED.mso_url,
@@ -218,11 +263,16 @@ func (p *Pool) UpsertServiceArea(ctx context.Context, sa models.ServiceArea) err
 			longitude       = EXCLUDED.longitude,
 			operator        = EXCLUDED.operator,
 			mso_rating      = EXCLUDED.mso_rating,
+			online          = EXCLUDED.online,
+			also_accessible_from = EXCLUDED.also_accessible_from,
+			site_type       = EXCLUDED.site_type,
+			mso_type        = EXCLUDED.mso_type,
 			last_scraped_at = NOW()
 		RETURNING id
 	`,
 		sa.Slug, sa.Name, sa.MSOURL, sa.Road, sa.Direction,
 		sa.Location, sa.Postcode, sa.Address, sa.Latitude, sa.Longitude, sa.Operator, sa.MSOrating,
+		sa.Online, sa.AlsoAccessibleFrom, sa.SiteType, sa.MSOType,
 	).Scan(&id)
 	if err != nil {
 		return fmt.Errorf("upserting service area %s: %w", sa.Slug, err)
@@ -279,15 +329,25 @@ func (p *Pool) UpsertServiceArea(ctx context.Context, sa models.ServiceArea) err
 	return tx.Commit(ctx)
 }
 
-// UpdateServiceCoordinates stores geocoded coordinates for the service with
-// the given slug.
-func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug string, lat, lon float64) error {
-	_, err := p.pool.Exec(ctx, `
+// UpdateServiceCoordinates stores geocoded coordinates for a service, but
+// only if it still has none and its postcode and address are still the
+// ones they were geocoded from. Either can have changed since the caller
+// listed it (a scrape in the meantime may have stored MSO's own
+// coordinates, or a new postcode), and then this result is stale. applied
+// says whether the coordinates were stored.
+func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug, postcode, address string, lat, lon float64) (applied bool, err error) {
+	tag, err := p.pool.Exec(ctx, `
 		UPDATE service_areas
 		SET latitude = $1, longitude = $2
 		WHERE slug = $3
-	`, lat, lon, slug)
-	return err
+		  AND (latitude IS NULL OR longitude IS NULL OR (latitude = 0 AND longitude = 0))
+		  AND COALESCE(postcode, '') = $4
+		  AND COALESCE(address, '') = $5
+	`, lat, lon, slug, postcode, address)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // ListServicesMissingCoordinates returns services with no usable coordinates
@@ -491,6 +551,7 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 		       CASE WHEN sa.latitude IS NULL OR sa.longitude IS NULL THEN 0 ELSE sa.latitude END,
 		       CASE WHEN sa.latitude IS NULL OR sa.longitude IS NULL THEN 0 ELSE sa.longitude END, COALESCE(sa.operator, ''), sa.mso_rating,
 		       COALESCE(sa.last_scraped_at::text, ''),
+		       sa.online, COALESCE(sa.also_accessible_from, '{}'), COALESCE(sa.site_type, ''), COALESCE(sa.mso_type, ''),
 		       f.catering_brands, f.fuel_brands, f.forecourt_shops, f.hotels,
 		       f.has_showers, f.has_atm, f.has_play_area, f.has_lpg, f.hgv_access,
 		       f.ev_charging, COALESCE(f.ev_charger_info, ''), f.outdoor_space,
@@ -552,6 +613,7 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 			&sa.Slug, &sa.Name, &sa.MSOURL, &sa.Road, &sa.Direction,
 			&sa.Location, &sa.Postcode, &sa.Address, &sa.Latitude, &sa.Longitude, &sa.Operator, &sa.MSOrating,
 			&sa.LastScrapedAt,
+			&sa.Online, &sa.AlsoAccessibleFrom, &sa.SiteType, &sa.MSOType,
 			&sa.Facilities.CateringBrands,
 			&sa.Facilities.FuelBrands,
 			&sa.Facilities.ForecourtShops,

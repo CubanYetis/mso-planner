@@ -3,9 +3,8 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/BigRedS/mso-planner/internal/models"
-	"github.com/jackc/pgx/v5"
 	"net/url"
 	"os"
 	"reflect"
@@ -13,6 +12,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/BigRedS/mso-planner/internal/models"
 )
 
 // testContext returns a context with a deadline, so a hung database fails the
@@ -606,5 +609,229 @@ func TestListServicesNear(t *testing.T) {
 	}
 	if got := listSlugs(t, p, ListServicesOptions{}); len(got) != 4 {
 		t.Errorf("without a box: %d services, want all 4", len(got))
+	}
+}
+
+// TestUpsertKeepsAccessFields round-trips the infobox fields; an unknown
+// online/offline must come back unknown, not false.
+func TestUpsertKeepsAccessFields(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	offline := false
+	in := []models.ServiceArea{
+		{Slug: "offline", Name: "Offline", MSOURL: "https://example.com/o", Road: "A23", Direction: "both",
+			Online: &offline, AlsoAccessibleFrom: []string{"A273"}, SiteType: "Two sites located within a junction", MSOType: "primary"},
+		{Slug: "unknown", Name: "Unknown", MSOURL: "https://example.com/u", Road: "M42", Direction: "both", MSOType: "planned"},
+	}
+	for _, sa := range in {
+		if err := p.UpsertServiceArea(ctx, sa); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := p.ListServices(ctx, ListServicesOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]models.ServiceArea{}
+	for _, sa := range out {
+		got[sa.Slug] = sa
+	}
+	o := got["offline"]
+	if o.Online == nil || *o.Online || !reflect.DeepEqual(o.AlsoAccessibleFrom, []string{"A273"}) || o.SiteType != "Two sites located within a junction" || o.MSOType != "primary" {
+		t.Errorf("offline came back as online=%v also=%q stype=%q type=%q", o.Online, o.AlsoAccessibleFrom, o.SiteType, o.MSOType)
+	}
+	u := got["unknown"]
+	if u.Online != nil || len(u.AlsoAccessibleFrom) != 0 || u.MSOType != "planned" {
+		t.Errorf("unknown came back as online=%v also=%q type=%q", u.Online, u.AlsoAccessibleFrom, u.MSOType)
+	}
+}
+
+// TestUpdateServiceCoordinatesOnlyFillsGaps is a regression test: the
+// geocode backfill could overwrite the coordinates the scraper had stored
+// from MSO's infobox since the backfill listed that service as missing.
+func TestUpdateServiceCoordinatesOnlyFillsGaps(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, sa := range []models.ServiceArea{
+		{Slug: "located", Name: "Located", MSOURL: "https://example.com/l", Road: "M1", Direction: "both", Latitude: 52.5, Longitude: -1.2},
+		{Slug: "missing", Name: "Missing", MSOURL: "https://example.com/m", Road: "M1", Direction: "both"},
+	} {
+		if err := p.UpsertServiceArea(ctx, sa); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, slug := range []string{"located", "missing"} {
+		applied, err := p.UpdateServiceCoordinates(ctx, slug, "", "", 1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applied != (slug == "missing") {
+			t.Errorf("%s: applied = %v", slug, applied)
+		}
+	}
+	got := map[string][2]float64{}
+	out, err := p.ListServices(ctx, ListServicesOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sa := range out {
+		got[sa.Slug] = [2]float64{sa.Latitude, sa.Longitude}
+	}
+	if got["located"] != [2]float64{52.5, -1.2} {
+		t.Errorf("located: %v, want its own coordinates kept", got["located"])
+	}
+	if got["missing"] != [2]float64{1, 1} {
+		t.Errorf("missing: %v, want the backfilled ones", got["missing"])
+	}
+}
+
+// TestMigrateGivesUpOnLockedTable checks Migrate fails, rather than waiting
+// indefinitely, when another transaction holds a table its schema
+// statements need to lock.
+func TestMigrateGivesUpOnLockedTable(t *testing.T) {
+	ctx := testContext(t)
+	dsn := freshSchemaDSN(t)
+	p, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	holder, err := p.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rollback(t, holder) })
+	if _, err := holder.Exec(ctx, `LOCK TABLE service_areas IN ACCESS SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	err = p.Migrate(ctx)
+	if err == nil || !strings.Contains(err.Error(), "lock timeout") {
+		t.Fatalf("Migrate err = %v, want a lock timeout", err)
+	}
+	want := migrateLockTimeout * migrateLockAttempts
+	if took := time.Since(start); took < want || took > want+5*time.Second {
+		t.Errorf("gave up after %v, want about %v (every attempt waited out)", took, want)
+	}
+
+	// Connections go back to the pool without the timeout set. pgxpool
+	// doesn't say which one Migrate used, so check every idle one.
+	conns := p.pool.AcquireAllIdle(ctx)
+	if len(conns) == 0 {
+		t.Fatal("no idle pool connection to check")
+	}
+	for _, c := range conns {
+		var setting string
+		err := c.QueryRow(ctx, `SHOW lock_timeout`).Scan(&setting)
+		c.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setting != "0" {
+			t.Errorf("pool connection left with lock_timeout = %q", setting)
+		}
+	}
+}
+
+// TestMigrateRidesOutBriefLock checks a lock held for a few seconds (longer
+// than one wait, shorter than all of them) only delays Migrate.
+func TestMigrateRidesOutBriefLock(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	holder, err := p.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Release the lock however the test ends, so p.Close doesn't wait on
+	// the connection; the goroutine below normally does it first.
+	t.Cleanup(func() { rollback(t, holder) })
+	if _, err := holder.Exec(ctx, `LOCK TABLE service_areas IN ACCESS SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(migrateLockTimeout + time.Second)
+		rollback(t, holder)
+	}()
+
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate failed behind a brief lock: %v", err)
+	}
+}
+
+// TestUpdateServiceCoordinatesSkipsChangedInput checks a geocode made for a
+// postcode that has since changed isn't stored against the new one.
+func TestUpdateServiceCoordinatesSkipsChangedInput(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sa := models.ServiceArea{Slug: "moved", Name: "Moved", MSOURL: "https://example.com/m", Road: "M1", Direction: "both", Postcode: "AB1 2CD"}
+	if err := p.UpsertServiceArea(ctx, sa); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := p.ListServicesMissingCoordinates(ctx)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("listed %v, %v", listed, err)
+	}
+	// A scrape changes the postcode before the backfill writes its result.
+	sa.Postcode = "XY9 8ZW"
+	if err := p.UpsertServiceArea(ctx, sa); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := p.UpdateServiceCoordinates(ctx, listed[0].Slug, listed[0].Postcode, listed[0].Address, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied {
+		t.Error("reported the stale write as applied")
+	}
+	still, err := p.ListServicesMissingCoordinates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(still) != 1 {
+		t.Error("coordinates for the old postcode were stored against the new one")
+	}
+}
+
+// rollback ends a test's transaction with a deadline, so a database that
+// stops replying can't hang cleanup; rolling back twice is fine.
+func rollback(t *testing.T, tx pgx.Tx) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("rolling back: %v", err)
 	}
 }

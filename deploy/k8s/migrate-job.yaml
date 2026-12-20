@@ -1,0 +1,48 @@
+# Apply the database schema (see cmd/migrate). Run it before restarting the
+# web onto a release that needs a newer schema: the web connects read-only
+# and can't migrate itself. Not in kustomization.yaml - run by hand:
+#
+#   kubectl -n mso-planner delete job migrate --ignore-not-found &&
+#     kubectl -n mso-planner apply -f deploy/k8s/migrate-job.yaml &&
+#     kubectl -n mso-planner wait --for=condition=complete job/migrate --timeout=5m &&
+#     kubectl -n mso-planner rollout restart deployment/web
+#
+# (&& so a failed migration stops before the web restarts.)
+#
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: mso-planner
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+        - name: migrate
+          image: ghcr.io/cubanyetis/mso-planner-scraper:latest
+          imagePullPolicy: Always
+          command: ["/migrate"]
+          # Connects as mso, the schema's owner; it needs nothing else.
+          env:
+            - name: MSO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mso-planner-secret
+                  key: MSO_DB_PASSWORD
+            - name: MSO_DB_DSN
+              value: postgres://mso:$(MSO_DB_PASSWORD)@db:5432/mso?sslmode=disable
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

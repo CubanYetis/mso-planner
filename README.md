@@ -180,7 +180,8 @@ be set in Postgres, before any pod starts using it:
 kubectl -n mso-planner exec -it db-0 -- psql -U postgres
 #   \password mso_web      (or mso); it prompts, so it stays out of shell history
 kubectl apply -k deploy/k8s                           # update the Secret
-kubectl -n mso-planner rollout restart deployment/web # web picks it up
+# then restart the web as in "Day to day" below, migration first: the image
+# it pulls may need a newer schema than the database has
 ```
 
 **The scraper CronJob is suspended**, pending MSO's blessing for a weekly
@@ -193,8 +194,14 @@ rate-limited by them.
 Day to day:
 
 ```bash
-# pick up a new web image (the CronJob pulls a fresh one each run)
-kubectl -n mso-planner rollout restart deployment/web
+# pick up a new web image (the CronJob pulls a fresh one each run). Migrate
+# first: the web is read-only and can't apply a newer schema itself, so
+# restarting it first can leave it unable to list services. Chained with &&
+# so a failed migration stops before the restart.
+kubectl -n mso-planner delete job migrate --ignore-not-found &&
+  kubectl -n mso-planner apply -f deploy/k8s/migrate-job.yaml &&
+  kubectl -n mso-planner wait --for=condition=complete job/migrate --timeout=5m &&
+  kubectl -n mso-planner rollout restart deployment/web
 # scrape now (the CronJob is suspended, so this is the only way for now)
 kubectl -n mso-planner create job scrape-manual-$(date +%s) --from=cronjob/scraper
 # one-off geocode backfill (see cmd/geocode-backfill)

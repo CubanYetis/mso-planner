@@ -73,6 +73,7 @@ func main() {
 	geocoder := geo.NewGeocoder(geoCfg, pool)
 	start := time.Now()
 	var updated, failed int
+	skipped := map[string]bool{}
 	for _, sa := range pending {
 		query := sa.Postcode
 		if query == "" {
@@ -92,14 +93,39 @@ func main() {
 			continue
 		}
 		updateCtx, cancelUpdate := context.WithTimeout(context.Background(), dbTimeout)
-		err = pool.UpdateServiceCoordinates(updateCtx, sa.Slug, lat, lon)
+		// Passing what was geocoded, so a service whose postcode or address
+		// changed meanwhile isn't given coordinates for the old one.
+		applied, err := pool.UpdateServiceCoordinates(updateCtx, sa.Slug, sa.Postcode, sa.Address, lat, lon)
 		cancelUpdate()
 		if err != nil {
 			log.Printf("%s: storing coordinates failed: %v", sa.Slug, err)
 			failed++
 			continue
 		}
+		if !applied {
+			// The service changed while we geocoded it; checked below.
+			skipped[sa.Slug] = true
+			continue
+		}
 		updated++
+	}
+
+	// A skipped service is fine if a scrape meanwhile gave it coordinates,
+	// but not if it just changed postcode or address and is still missing
+	// them: that's a failure, and re-running retries it with the new input.
+	if len(skipped) > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), dbTimeout)
+		still, err := pool.ListServicesMissingCoordinates(ctx)
+		cancel()
+		if err != nil {
+			log.Fatalf("Rechecking skipped services: %v", err)
+		}
+		for _, sa := range still {
+			if skipped[sa.Slug] {
+				log.Printf("%s: changed while geocoding and still has no coordinates", sa.Slug)
+				failed++
+			}
+		}
 	}
 	log.Printf("Done: %d updated, %d failed, %d untouched in %s",
 		updated, failed, len(pending)-updated-failed, time.Since(start).Round(time.Second))
