@@ -389,6 +389,8 @@ func TestParseCoords(t *testing.T) {
 		"north, west":          false,
 		"91, 0":                false,
 		"0, 0":                 false,
+		"NaN, -1":              false,
+		"52, NaN":              false,
 	} {
 		if _, _, got := parseCoords(in); got != ok {
 			t.Errorf("parseCoords(%q) ok = %v, want %v", in, got, ok)
@@ -458,5 +460,19 @@ func TestBuildServiceAreaPrefersInfoboxCoords(t *testing.T) {
 	sa = build(map[string]string{"road": "[[A1(M)]] at J17"}) // no coords, no postcode
 	if sa.Latitude != 52.5 || geocodes.Load() != 1 {
 		t.Errorf("without coords: lat %v after %d geocodes, want 52.5 after 1 (the fallback)", sa.Latitude, geocodes.Load())
+	}
+}
+
+// TestInfoboxBesideTextParts checks an infobox still counts when MediaWiki
+// puts plain text alongside the template call in the same data-mw parts
+// list; decoding all parts as templates used to reject the whole element.
+func TestInfoboxBesideTextParts(t *testing.T) {
+	mw := `{"parts":["\n",{"template":{"target":{"wt":"Services\n"},"params":{"coords":{"wt":"52.1, -1.2"}}}},"\n"]}`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body><span data-mw='` + html.EscapeString(mw) + `'></span></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseInfobox(doc.Selection)["coords"]; got != "52.1, -1.2" {
+		t.Errorf("coords = %q, want the infobox's", got)
 	}
 }

@@ -649,3 +649,88 @@ func TestUpsertKeepsAccessFields(t *testing.T) {
 		t.Errorf("unknown came back as online=%v also=%q type=%q", u.Online, u.AlsoAccessibleFrom, u.MSOType)
 	}
 }
+
+// TestUpdateServiceCoordinatesOnlyFillsGaps is a regression test: the
+// geocode backfill could overwrite the coordinates the scraper had stored
+// from MSO's infobox since the backfill listed that service as missing.
+func TestUpdateServiceCoordinatesOnlyFillsGaps(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, sa := range []models.ServiceArea{
+		{Slug: "located", Name: "Located", MSOURL: "https://example.com/l", Road: "M1", Direction: "both", Latitude: 52.5, Longitude: -1.2},
+		{Slug: "missing", Name: "Missing", MSOURL: "https://example.com/m", Road: "M1", Direction: "both"},
+	} {
+		if err := p.UpsertServiceArea(ctx, sa); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, slug := range []string{"located", "missing"} {
+		if err := p.UpdateServiceCoordinates(ctx, slug, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string][2]float64{}
+	out, err := p.ListServices(ctx, ListServicesOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sa := range out {
+		got[sa.Slug] = [2]float64{sa.Latitude, sa.Longitude}
+	}
+	if got["located"] != [2]float64{52.5, -1.2} {
+		t.Errorf("located: %v, want its own coordinates kept", got["located"])
+	}
+	if got["missing"] != [2]float64{1, 1} {
+		t.Errorf("missing: %v, want the backfilled ones", got["missing"])
+	}
+}
+
+// TestMigrateGivesUpOnLockedTable checks Migrate fails, rather than waiting
+// indefinitely, when another transaction holds a table its schema
+// statements need to lock.
+func TestMigrateGivesUpOnLockedTable(t *testing.T) {
+	ctx := testContext(t)
+	dsn := freshSchemaDSN(t)
+	p, err := Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	holder, err := p.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck
+	if _, err := holder.Exec(ctx, `LOCK TABLE service_areas IN ACCESS SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	err = p.Migrate(ctx)
+	if err == nil || !strings.Contains(err.Error(), "lock timeout") {
+		t.Fatalf("Migrate err = %v, want a lock timeout", err)
+	}
+	if took := time.Since(start); took > migrateLockTimeout+5*time.Second {
+		t.Errorf("gave up after %v, want about %v", took, migrateLockTimeout)
+	}
+
+	// The connection goes back to the pool without the timeout set.
+	var setting string
+	if err := p.pool.QueryRow(ctx, `SHOW lock_timeout`).Scan(&setting); err != nil {
+		t.Fatal(err)
+	}
+	if setting != "0" {
+		t.Errorf("pool connection left with lock_timeout = %q", setting)
+	}
+}

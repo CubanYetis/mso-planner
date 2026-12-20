@@ -97,6 +97,22 @@ func (p *Pool) Migrate(ctx context.Context) error {
 		}
 	}()
 
+	// Don't queue indefinitely behind other transactions for the table
+	// locks schema changes take (even a no-op ADD COLUMN IF NOT EXISTS takes
+	// one): fail instead, and let the caller run again. Set after taking the
+	// advisory lock, so waiting for another migrator isn't cut short, and
+	// reset before the connection goes back to the pool.
+	if _, err := conn.Exec(ctx, fmt.Sprintf("SET lock_timeout = '%dms'", migrateLockTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("setting lock timeout: %w", err)
+	}
+	defer func() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), unlockTimeout)
+		defer cancel()
+		// Ignoring the error: if the connection is broken, the unlock
+		// (deferred earlier, so run after this) closes it anyway.
+		_, _ = conn.Exec(resetCtx, "RESET lock_timeout")
+	}()
+
 	for _, stmt := range schema {
 		if _, err := conn.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("applying schema: %w\n%s", err, stmt)
@@ -104,6 +120,10 @@ func (p *Pool) Migrate(ctx context.Context) error {
 	}
 	return nil
 }
+
+// migrateLockTimeout bounds how long one schema statement waits for its
+// table lock; see Migrate.
+const migrateLockTimeout = 5 * time.Second
 
 // schema is applied one statement at a time; see Migrate for why.
 var schema = []string{
@@ -297,6 +317,9 @@ func (p *Pool) UpdateServiceCoordinates(ctx context.Context, slug string, lat, l
 		UPDATE service_areas
 		SET latitude = $1, longitude = $2
 		WHERE slug = $3
+		  -- Only fill a gap: if the scraper has since stored MSO's own
+		  -- coordinates, they're better than a geocoded guess.
+		  AND (latitude IS NULL OR longitude IS NULL OR (latitude = 0 AND longitude = 0))
 	`, lat, lon, slug)
 	return err
 }

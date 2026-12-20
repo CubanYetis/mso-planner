@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -337,8 +338,17 @@ func parseFacilities(lines []string) models.Facilities {
 func parseInfobox(doc *goquery.Selection) map[string]string {
 	params := map[string]string{}
 	doc.Find("[data-mw]").EachWithBreak(func(_ int, el *goquery.Selection) bool {
+		// Parts can mix template calls with plain text between them
+		// (["\n", {"template": ...}]), so decode each part separately and
+		// skip the text ones.
 		var mw struct {
-			Parts []struct {
+			Parts []json.RawMessage `json:"parts"`
+		}
+		if json.Unmarshal([]byte(el.AttrOr("data-mw", "")), &mw) != nil {
+			return true // not template data; keep looking
+		}
+		for _, raw := range mw.Parts {
+			var part struct {
 				Template *struct {
 					Target struct {
 						WT string `json:"wt"`
@@ -347,12 +357,10 @@ func parseInfobox(doc *goquery.Selection) map[string]string {
 						WT string `json:"wt"`
 					} `json:"params"`
 				} `json:"template"`
-			} `json:"parts"`
-		}
-		if json.Unmarshal([]byte(el.AttrOr("data-mw", "")), &mw) != nil {
-			return true // not template data; keep looking
-		}
-		for _, part := range mw.Parts {
+			}
+			if json.Unmarshal(raw, &part) != nil {
+				continue // a text part
+			}
 			if part.Template == nil || strings.TrimSpace(part.Template.Target.WT) != "Services" {
 				continue
 			}
@@ -374,7 +382,9 @@ func parseCoords(s string) (lat, lon float64, ok bool) {
 	}
 	lat, err1 := strconv.ParseFloat(strings.TrimSpace(latS), 64)
 	lon, err2 := strconv.ParseFloat(strings.TrimSpace(lonS), 64)
-	if err1 != nil || err2 != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0) {
+	// ParseFloat accepts "NaN", which every range check below lets through.
+	if err1 != nil || err2 != nil || math.IsNaN(lat) || math.IsNaN(lon) ||
+		lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0) {
 		return 0, 0, false
 	}
 	return lat, lon, true
