@@ -109,3 +109,36 @@ func TestDetourKM(t *testing.T) {
 		t.Errorf("DetourKM = %v, want 6 (there and back)", got)
 	}
 }
+
+// TestRouteBounds checks the box contains everything ServicesNearRoute
+// could match: points up to the match distance from the route, in every
+// direction, including at its most northerly point (where degrees of
+// longitude are narrowest).
+func TestRouteBounds(t *testing.T) {
+	route := []geo.Point{{Lat: 52, Lon: -1}, {Lat: 52.5, Lon: -1.4}, {Lat: 53, Lon: -1}}
+	b := RouteBounds(route)
+	if b.MinLat >= 52 || b.MaxLat <= 53 || b.MinLon >= -1.4 || b.MaxLon <= -1 {
+		t.Fatalf("box %+v doesn't contain the route", b)
+	}
+	near := routeMatchDistanceMeters - 100.0 // just inside the match distance
+	for _, p := range route {
+		for _, bearing := range []float64{0, 45, 90, 135, 180, 225, 270, 315} {
+			lat, lon := offsetMeters(p.Lat, p.Lon, near, bearing)
+			if lat < b.MinLat || lat > b.MaxLat || lon < b.MinLon || lon > b.MaxLon {
+				t.Errorf("point %.0fm from %v at %v° (%.4f, %.4f) is outside %+v", near, p, bearing, lat, lon, b)
+			}
+		}
+	}
+	if (RouteBounds(nil) != models.Bounds{}) {
+		t.Error("no route should give an empty box")
+	}
+}
+
+// offsetMeters moves a point the given distance along a compass bearing
+// (flat-earth approximation, fine over a few km).
+func offsetMeters(lat, lon, meters, bearing float64) (float64, float64) {
+	rad := degreesToRadians(bearing)
+	dLat := meters * math.Cos(rad) / 111_320
+	dLon := meters * math.Sin(rad) / (111_320 * math.Cos(degreesToRadians(lat)))
+	return lat + dLat, lon + dLon
+}

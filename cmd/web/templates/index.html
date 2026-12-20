@@ -172,6 +172,10 @@
             </div>
           </div>
           <div class="wide">
+            <label><input id="petrol" name="petrol" type="checkbox"{{if .Petrol}} checked{{end}}>Include petrol-station stops</label>
+            <span class="small">Places with no café or restaurant: just a forecourt and its shop.</span>
+          </div>
+          <div class="wide">
             <label><input id="detour" name="detour" type="checkbox"{{if .Detour}} checked{{end}}>Include stops off the route</label>
             <span class="small">Up to 5 km away; the detour shown is a rough there-and-back.</span>
           </div>

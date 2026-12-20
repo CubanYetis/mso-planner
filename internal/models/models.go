@@ -74,3 +74,8 @@ type RoadListing struct {
 	Rating   string // raw star string, e.g. "3½ stars"
 	Road     string // which road page this came from
 }
+
+// Bounds is a latitude/longitude box, e.g. the area around a planned route.
+type Bounds struct {
+	MinLat, MinLon, MaxLat, MaxLon float64
+}
