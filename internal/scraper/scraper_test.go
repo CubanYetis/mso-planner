@@ -1,9 +1,17 @@
 package scraper
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"github.com/PuerkitoBio/goquery"
+	"github.com/gocolly/colly/v2"
+	"html"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BigRedS/mso-planner/internal/geo"
@@ -302,5 +310,153 @@ func TestSplitFacilityText(t *testing.T) {
 	}
 	if got := splitFacilityText("No facilities mentioned"); got != nil {
 		t.Errorf("no labels: got %q", got)
+	}
+}
+
+// servicePage builds a minimal MSO service page: an infobox carried as
+// MediaWiki's data-mw JSON (as on the real pages), and category links.
+func servicePage(t *testing.T, params map[string]string, categories ...string) *goquery.Selection {
+	t.Helper()
+	p := map[string]any{}
+	for k, v := range params {
+		p[k] = map[string]string{"wt": v}
+	}
+	mw, err := json.Marshal(map[string]any{"parts": []any{
+		map[string]any{"template": map[string]any{
+			"target": map[string]string{"wt": "Services\n", "href": "./Template:Services"},
+			"params": p,
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var links strings.Builder
+	for _, c := range categories {
+		links.WriteString(`<link rel="mw:PageProp/Category" href="./Category:` + c + `#X">`)
+	}
+	body := `<span data-mw='{"parts":["not the infobox"]}'></span>` +
+		`<span typeof="mw:Transclusion" data-mw='` + html.EscapeString(string(mw)) + `'></span>` + links.String()
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader("<html><body>" + body + "</body></html>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc.Selection
+}
+
+// TestInfobox covers reading a page's infobox and categories, with values
+// from MSO's Solihull and Pyecombe (South) pages.
+func TestInfobox(t *testing.T) {
+	doc := servicePage(t, map[string]string{
+		"road":     "[[A23]] {{dir|S}} between Crawley and Brighton{{newline}}(also accessible to traffic on the A273)",
+		"postcode": "BN45 7FJ",
+		"coords":   "50.895935, -0.16305216",
+		"stype":    "Two sites located within a junction, connected by a one mile public road",
+		"type":     "primary",
+	}, "A23", "Offline_services")
+
+	info := parseInfobox(doc)
+	if info["postcode"] != "BN45 7FJ" || info["type"] != "primary" {
+		t.Errorf("infobox = %v", info)
+	}
+	lat, lon, ok := parseCoords(info["coords"])
+	if !ok || lat != 50.895935 || lon != -0.16305216 {
+		t.Errorf("coords = %v, %v, %v", lat, lon, ok)
+	}
+	if online := onlineFromCategories(doc); online == nil || *online {
+		t.Errorf("online = %v, want false (Offline_services)", online)
+	}
+	if got := alsoAccessibleFrom(info["road"]); !reflect.DeepEqual(got, []string{"A273"}) {
+		t.Errorf("also accessible from %q, want [A273]", got)
+	}
+
+	if online := onlineFromCategories(servicePage(t, nil, "M1", "Online_services")); online == nil || !*online {
+		t.Errorf("Online_services: online = %v, want true", online)
+	}
+	if online := onlineFromCategories(servicePage(t, nil, "M42")); online != nil {
+		t.Errorf("no category: online = %v, want nil (unknown)", *online)
+	}
+	if info := parseInfobox(servicePage(t, nil)); len(info) != 0 {
+		t.Errorf("page without an infobox: %v, want empty", info)
+	}
+}
+
+func TestParseCoords(t *testing.T) {
+	for in, ok := range map[string]bool{
+		"53.315413, -1.282117": true,
+		"53.315413,-1.282117":  true,
+		"":                     false,
+		"53.3":                 false,
+		"north, west":          false,
+		"91, 0":                false,
+		"0, 0":                 false,
+	} {
+		if _, _, got := parseCoords(in); got != ok {
+			t.Errorf("parseCoords(%q) ok = %v, want %v", in, got, ok)
+		}
+	}
+}
+
+func TestAlsoAccessibleFrom(t *testing.T) {
+	for road, want := range map[string][]string{
+		"[[M42]] at J5A (also accessible to traffic on the A4545)":        {"A4545"},
+		"[[M1]] at J23A (also accessible to traffic on the A42 and A453)": {"A42", "A453"},
+		"[[A1(M)]] at J17 (also accessible to traffic on the A1(M))":      {"A1(M)"},
+		"[[M1]] between J30 and J31":                                      nil,
+	} {
+		if got := alsoAccessibleFrom(road); !reflect.DeepEqual(got, want) {
+			t.Errorf("alsoAccessibleFrom(%q) = %q, want %q", road, got, want)
+		}
+	}
+}
+
+// TestBuildServiceAreaPrefersInfoboxCoords is a regression test for the
+// geocoding gaps: coordinates (and postcode) come from MSO's infobox, and
+// Nominatim is only asked when a page has none. Glued address text
+// ("CambridgeshirePE7 3UQ") and Irish addresses used to fail geocoding.
+func TestBuildServiceAreaPrefersInfoboxCoords(t *testing.T) {
+	var geocodes atomic.Int32
+	nom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		geocodes.Add(1)
+		fmt.Fprint(w, `[{"lat":"52.5","lon":"-1.5","name":"x","address":{}}]`)
+	}))
+	defer nom.Close()
+	gc := geo.NewGeocoder(geo.Config{NominatimURL: nom.URL, Contact: "t@example.invalid"}, nil)
+
+	build := func(params map[string]string) models.ServiceArea {
+		t.Helper()
+		body, err := goquery.OuterHtml(servicePage(t, params, "Offline_services"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The address block the scraper falls back on, glued as MSO's
+		// line breaks leave it.
+		body = strings.Replace(body, "</body>", "<p>Address: Services, Peterborough, CambridgeshirePE7 3UQ</p></body>", 1)
+		page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
+		defer page.Close()
+		var sa models.ServiceArea
+		c := colly.NewCollector()
+		c.OnHTML("body", func(e *colly.HTMLElement) {
+			sa = buildServiceArea(context.Background(), e, models.RoadListing{Name: "X", URL: "https://motorwayservices.uk/X"}, gc)
+		})
+		if err := c.Visit(page.URL); err != nil {
+			t.Fatal(err)
+		}
+		return sa
+	}
+
+	sa := build(map[string]string{"coords": "52.553, -0.3", "postcode": "PE7 3UQ", "road": "[[A1(M)]] at J17"})
+	if sa.Latitude != 52.553 || sa.Longitude != -0.3 || sa.Postcode != "PE7 3UQ" {
+		t.Errorf("with infobox: got %v,%v postcode %q", sa.Latitude, sa.Longitude, sa.Postcode)
+	}
+	if sa.Online == nil || *sa.Online {
+		t.Errorf("online = %v, want false", sa.Online)
+	}
+	if geocodes.Load() != 0 {
+		t.Errorf("geocoded %d times despite infobox coords", geocodes.Load())
+	}
+
+	sa = build(map[string]string{"road": "[[A1(M)]] at J17"}) // no coords, no postcode
+	if sa.Latitude != 52.5 || geocodes.Load() != 1 {
+		t.Errorf("without coords: lat %v after %d geocodes, want 52.5 after 1 (the fallback)", sa.Latitude, geocodes.Load())
 	}
 }

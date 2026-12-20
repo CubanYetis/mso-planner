@@ -186,6 +186,11 @@ CREATE TABLE IF NOT EXISTS place_search_cache (
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_rating   ON service_areas(mso_rating);`,
 	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;`,
 	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;`,
+	// How each site is reached, from MSO's infobox (see models.ServiceArea).
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS online BOOLEAN;`,
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS also_accessible_from TEXT[];`,
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS site_type TEXT;`,
+	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS mso_type TEXT;`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_latlon   ON service_areas(latitude, longitude);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_roads_road     ON service_roads(road);`,
 }
@@ -203,9 +208,10 @@ func (p *Pool) UpsertServiceArea(ctx context.Context, sa models.ServiceArea) err
 	var id int64
 	err = tx.QueryRow(ctx, `
 		INSERT INTO service_areas
-			(slug, name, mso_url, road, direction, location_raw, postcode, address, latitude, longitude, operator, mso_rating, last_scraped_at)
+			(slug, name, mso_url, road, direction, location_raw, postcode, address, latitude, longitude, operator, mso_rating,
+			 online, also_accessible_from, site_type, mso_type, last_scraped_at)
 		VALUES
-			($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+			($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW())
 		ON CONFLICT (slug) DO UPDATE SET
 			name            = EXCLUDED.name,
 			mso_url         = EXCLUDED.mso_url,
@@ -218,11 +224,16 @@ func (p *Pool) UpsertServiceArea(ctx context.Context, sa models.ServiceArea) err
 			longitude       = EXCLUDED.longitude,
 			operator        = EXCLUDED.operator,
 			mso_rating      = EXCLUDED.mso_rating,
+			online          = EXCLUDED.online,
+			also_accessible_from = EXCLUDED.also_accessible_from,
+			site_type       = EXCLUDED.site_type,
+			mso_type        = EXCLUDED.mso_type,
 			last_scraped_at = NOW()
 		RETURNING id
 	`,
 		sa.Slug, sa.Name, sa.MSOURL, sa.Road, sa.Direction,
 		sa.Location, sa.Postcode, sa.Address, sa.Latitude, sa.Longitude, sa.Operator, sa.MSOrating,
+		sa.Online, sa.AlsoAccessibleFrom, sa.SiteType, sa.MSOType,
 	).Scan(&id)
 	if err != nil {
 		return fmt.Errorf("upserting service area %s: %w", sa.Slug, err)
@@ -491,6 +502,7 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 		       CASE WHEN sa.latitude IS NULL OR sa.longitude IS NULL THEN 0 ELSE sa.latitude END,
 		       CASE WHEN sa.latitude IS NULL OR sa.longitude IS NULL THEN 0 ELSE sa.longitude END, COALESCE(sa.operator, ''), sa.mso_rating,
 		       COALESCE(sa.last_scraped_at::text, ''),
+		       sa.online, COALESCE(sa.also_accessible_from, '{}'), COALESCE(sa.site_type, ''), COALESCE(sa.mso_type, ''),
 		       f.catering_brands, f.fuel_brands, f.forecourt_shops, f.hotels,
 		       f.has_showers, f.has_atm, f.has_play_area, f.has_lpg, f.hgv_access,
 		       f.ev_charging, COALESCE(f.ev_charger_info, ''), f.outdoor_space,
@@ -552,6 +564,7 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 			&sa.Slug, &sa.Name, &sa.MSOURL, &sa.Road, &sa.Direction,
 			&sa.Location, &sa.Postcode, &sa.Address, &sa.Latitude, &sa.Longitude, &sa.Operator, &sa.MSOrating,
 			&sa.LastScrapedAt,
+			&sa.Online, &sa.AlsoAccessibleFrom, &sa.SiteType, &sa.MSOType,
 			&sa.Facilities.CateringBrands,
 			&sa.Facilities.FuelBrands,
 			&sa.Facilities.ForecourtShops,

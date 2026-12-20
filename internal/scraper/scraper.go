@@ -13,6 +13,7 @@ package scraper
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"regexp"
@@ -194,11 +195,25 @@ func buildServiceArea(ctx context.Context, e *colly.HTMLElement, listing models.
 		}
 	})
 
-	// Postcode — extract from address
-	sa.Postcode = extractPostcode(sa.Address)
-
-	// Geocode coordinates now so the web UI doesn't need to do this later.
-	maybeGeocodeServiceArea(ctx, gc, &sa)
+	// MSO's infobox has the site's own coordinates and a clean postcode,
+	// plus how the site is reached. Coordinates from there are on the site
+	// itself, where a geocoded postcode is only the middle of its area, and
+	// they cover places Nominatim can't find (Irish Eircodes, Northern
+	// Irish postcodes); geocoding is the fallback for pages without them.
+	info := parseInfobox(e.DOM)
+	sa.Postcode = info["postcode"]
+	if sa.Postcode == "" {
+		sa.Postcode = extractPostcode(sa.Address)
+	}
+	if lat, lon, ok := parseCoords(info["coords"]); ok {
+		sa.Latitude, sa.Longitude = lat, lon
+	} else {
+		maybeGeocodeServiceArea(ctx, gc, &sa)
+	}
+	sa.Online = onlineFromCategories(e.DOM)
+	sa.AlsoAccessibleFrom = alsoAccessibleFrom(info["road"])
+	sa.SiteType = cleanText(info["stype"])
+	sa.MSOType = cleanText(info["type"])
 
 	// Facilities. MSO writes these as labelled runs of text ("Catering:
 	// ...", "Forecourt: ..."), usually several in one paragraph, styled
@@ -312,6 +327,98 @@ func parseFacilities(lines []string) models.Facilities {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// parseInfobox returns the parameters of a service page's infobox (MSO's
+// "Services" template), such as "coords", "postcode", "road" and "stype".
+// MSO's pages are MediaWiki output, which embeds each template call's
+// parameters as JSON in a data-mw attribute; reading that is sturdier than
+// scraping the rendered box. Values are as written in the wiki, so may
+// hold wiki markup ("[[M42]] at J5A"). Missing infobox: an empty map.
+func parseInfobox(doc *goquery.Selection) map[string]string {
+	params := map[string]string{}
+	doc.Find("[data-mw]").EachWithBreak(func(_ int, el *goquery.Selection) bool {
+		var mw struct {
+			Parts []struct {
+				Template *struct {
+					Target struct {
+						WT string `json:"wt"`
+					} `json:"target"`
+					Params map[string]struct {
+						WT string `json:"wt"`
+					} `json:"params"`
+				} `json:"template"`
+			} `json:"parts"`
+		}
+		if json.Unmarshal([]byte(el.AttrOr("data-mw", "")), &mw) != nil {
+			return true // not template data; keep looking
+		}
+		for _, part := range mw.Parts {
+			if part.Template == nil || strings.TrimSpace(part.Template.Target.WT) != "Services" {
+				continue
+			}
+			for k, v := range part.Template.Params {
+				params[k] = strings.TrimSpace(v.WT)
+			}
+			return false
+		}
+		return true
+	})
+	return params
+}
+
+// parseCoords reads an infobox "coords" value: "53.315413, -1.282117".
+func parseCoords(s string) (lat, lon float64, ok bool) {
+	latS, lonS, found := strings.Cut(s, ",")
+	if !found {
+		return 0, 0, false
+	}
+	lat, err1 := strconv.ParseFloat(strings.TrimSpace(latS), 64)
+	lon, err2 := strconv.ParseFloat(strings.TrimSpace(lonS), 64)
+	if err1 != nil || err2 != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0) {
+		return 0, 0, false
+	}
+	return lat, lon, true
+}
+
+// onlineFromCategories reads MSO's "Online services" / "Offline services"
+// category: online sites sit on the carriageway and are reached only from
+// it; offline ones are off it, at a junction, reached by public roads.
+// nil when the page has neither (planned sites, for one).
+func onlineFromCategories(doc *goquery.Selection) *bool {
+	var online *bool
+	doc.Find(`link[rel="mw:PageProp/Category"]`).Each(func(_ int, l *goquery.Selection) {
+		href := l.AttrOr("href", "")
+		switch {
+		case strings.Contains(href, "Category:Online_services"):
+			v := true
+			online = &v
+		case strings.Contains(href, "Category:Offline_services"):
+			v := false
+			online = &v
+		}
+	})
+	return online
+}
+
+// alsoAccessibleRe finds MSO's note that other roads can reach a site, and
+// roadRefRe the road numbers in it.
+var (
+	// The note runs to its closing bracket, allowing for road names that
+	// contain brackets themselves, like "A1(M)".
+	alsoAccessibleRe = regexp.MustCompile(`also accessible to traffic on (?:the )?((?:[^()]|\([MT]\))*)`)
+	roadRefRe        = regexp.MustCompile(`\b[AMN][0-9]+(?:\([MT]\))?`)
+)
+
+// alsoAccessibleFrom pulls the extra roads out of an infobox "road" value,
+// e.g. "[[M42]] at J5A (also accessible to traffic on the A4545)" gives
+// ["A4545"]. MSO notes this for sites that local traffic can reach too.
+func alsoAccessibleFrom(road string) []string {
+	m := alsoAccessibleRe.FindStringSubmatch(road)
+	if m == nil {
+		return nil
+	}
+	return roadRefRe.FindAllString(m[1], -1)
+}
 
 // absoluteURL turns a link on an MSO page into a full URL. MSO has used
 // both relative ("/Ringwood") and absolute ("https://motorwayservices.uk/

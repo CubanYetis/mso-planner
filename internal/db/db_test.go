@@ -608,3 +608,44 @@ func TestListServicesNear(t *testing.T) {
 		t.Errorf("without a box: %d services, want all 4", len(got))
 	}
 }
+
+// TestUpsertKeepsAccessFields round-trips the infobox fields; an unknown
+// online/offline must come back unknown, not false.
+func TestUpsertKeepsAccessFields(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	offline := false
+	in := []models.ServiceArea{
+		{Slug: "offline", Name: "Offline", MSOURL: "https://example.com/o", Road: "A23", Direction: "both",
+			Online: &offline, AlsoAccessibleFrom: []string{"A273"}, SiteType: "Two sites located within a junction", MSOType: "primary"},
+		{Slug: "unknown", Name: "Unknown", MSOURL: "https://example.com/u", Road: "M42", Direction: "both", MSOType: "planned"},
+	}
+	for _, sa := range in {
+		if err := p.UpsertServiceArea(ctx, sa); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := p.ListServices(ctx, ListServicesOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]models.ServiceArea{}
+	for _, sa := range out {
+		got[sa.Slug] = sa
+	}
+	o := got["offline"]
+	if o.Online == nil || *o.Online || !reflect.DeepEqual(o.AlsoAccessibleFrom, []string{"A273"}) || o.SiteType != "Two sites located within a junction" || o.MSOType != "primary" {
+		t.Errorf("offline came back as online=%v also=%q stype=%q type=%q", o.Online, o.AlsoAccessibleFrom, o.SiteType, o.MSOType)
+	}
+	u := got["unknown"]
+	if u.Online != nil || len(u.AlsoAccessibleFrom) != 0 || u.MSOType != "planned" {
+		t.Errorf("unknown came back as online=%v also=%q type=%q", u.Online, u.AlsoAccessibleFrom, u.MSOType)
+	}
+}

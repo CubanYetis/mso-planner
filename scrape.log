@@ -1,0 +1,637 @@
+13:54:41 main.go:61: Connecting to database... (Ctrl-C stops cleanly between pages)
+13:54:41 main.go:68: Running migrations...
+13:54:41 main.go:76: Starting MSO scrape. This takes around 40 minutes — the delays are intentional.
+13:54:41 main.go:77: Data sourced from motorwayservices.uk — please ensure your app links back.
+13:54:41 scraper.go:75: Fetching road index...
+13:54:45 scraper.go:80: Found 111 roads
+13:54:45 scraper.go:96: Fetching road page: A1
+13:54:49 scraper.go:96: Fetching road page: A1(M)
+13:54:52 scraper.go:96: Fetching road page: A10
+13:54:56 scraper.go:96: Fetching road page: A11
+13:55:00 scraper.go:96: Fetching road page: A12
+13:55:04 scraper.go:96: Fetching road page: A120
+13:55:07 scraper.go:96: Fetching road page: A127
+13:55:11 scraper.go:96: Fetching road page: A13
+13:55:14 scraper.go:96: Fetching road page: A131
+13:55:18 scraper.go:96: Fetching road page: A14
+13:55:22 scraper.go:96: Fetching road page: A15
+13:55:26 scraper.go:96: Fetching road page: A16
+13:55:29 scraper.go:96: Fetching road page: A168
+13:55:33 scraper.go:96: Fetching road page: A17
+13:55:36 scraper.go:96: Fetching road page: A180
+13:55:40 scraper.go:96: Fetching road page: A19
+13:55:44 scraper.go:96: Fetching road page: A2
+13:55:48 scraper.go:96: Fetching road page: A20
+13:55:51 scraper.go:96: Fetching road page: A21
+13:55:55 scraper.go:96: Fetching road page: A22
+13:55:59 scraper.go:96: Fetching road page: A23
+13:56:03 scraper.go:96: Fetching road page: A24
+13:56:07 scraper.go:96: Fetching road page: A249
+13:56:11 scraper.go:96: Fetching road page: A27
+13:56:14 scraper.go:96: Fetching road page: A299
+13:56:18 scraper.go:96: Fetching road page: A3
+13:56:22 scraper.go:96: Fetching road page: A30
+13:56:26 scraper.go:96: Fetching road page: A303
+13:56:30 scraper.go:96: Fetching road page: A31
+13:56:34 scraper.go:96: Fetching road page: A34
+13:56:38 scraper.go:96: Fetching road page: A35
+13:56:41 scraper.go:96: Fetching road page: A350
+13:56:45 scraper.go:96: Fetching road page: A36
+13:56:49 scraper.go:96: Fetching road page: A361
+13:56:53 scraper.go:96: Fetching road page: A38
+13:56:57 scraper.go:96: Fetching road page: A39
+13:57:01 scraper.go:96: Fetching road page: A40
+13:57:05 scraper.go:96: Fetching road page: A41
+13:57:08 scraper.go:96: Fetching road page: A417
+13:57:12 scraper.go:96: Fetching road page: A418
+13:57:15 scraper.go:96: Fetching road page: A419
+13:57:19 scraper.go:96: Fetching road page: A42
+13:57:23 scraper.go:96: Fetching road page: A421
+13:57:27 scraper.go:96: Fetching road page: A429
+13:57:31 scraper.go:96: Fetching road page: A43
+13:57:34 scraper.go:96: Fetching road page: A44
+13:57:38 scraper.go:96: Fetching road page: A444
+13:57:42 scraper.go:96: Fetching road page: A449
+13:57:45 scraper.go:96: Fetching road page: A45
+13:57:49 scraper.go:96: Fetching road page: A46
+13:57:53 scraper.go:96: Fetching road page: A47
+13:57:57 scraper.go:96: Fetching road page: A483
+13:58:01 scraper.go:96: Fetching road page: A49
+13:58:05 scraper.go:96: Fetching road page: A5
+13:58:08 scraper.go:96: Fetching road page: A50
+13:58:12 scraper.go:96: Fetching road page: A511
+13:58:15 scraper.go:96: Fetching road page: A55
+13:58:19 scraper.go:96: Fetching road page: A57
+13:58:22 scraper.go:96: Fetching road page: A59
+13:58:26 scraper.go:96: Fetching road page: A590
+13:58:29 scraper.go:96: Fetching road page: A591
+13:58:33 scraper.go:96: Fetching road page: A6
+13:58:36 scraper.go:96: Fetching road page: A614
+13:58:40 scraper.go:96: Fetching road page: A63
+13:58:44 scraper.go:96: Fetching road page: A66
+13:58:47 scraper.go:96: Fetching road page: A689
+13:58:51 scraper.go:96: Fetching road page: A720
+13:58:54 scraper.go:96: Fetching road page: A74(M)
+13:58:58 scraper.go:96: Fetching road page: A77
+13:59:01 scraper.go:96: Fetching road page: A9
+13:59:05 scraper.go:96: Fetching road page: A90
+13:59:09 scraper.go:96: Fetching road page: M1
+13:59:12 scraper.go:96: Fetching road page: M1 (Ireland)
+13:59:16 scraper.go:96: Fetching road page: M1 (Northern Ireland)
+13:59:20 scraper.go:96: Fetching road page: M11
+13:59:23 scraper.go:96: Fetching road page: M11 (Ireland)
+13:59:27 scraper.go:96: Fetching road page: M18
+13:59:31 scraper.go:96: Fetching road page: M180
+13:59:34 scraper.go:96: Fetching road page: M2
+13:59:37 scraper.go:96: Fetching road page: M2 (Northern Ireland)
+13:59:40 scraper.go:96: Fetching road page: M20
+13:59:44 scraper.go:96: Fetching road page: M23
+13:59:48 scraper.go:96: Fetching road page: M25
+13:59:52 scraper.go:96: Fetching road page: M27
+13:59:55 scraper.go:96: Fetching road page: M3
+13:59:59 scraper.go:96: Fetching road page: M3 (Ireland)
+14:00:03 scraper.go:96: Fetching road page: M4
+14:00:07 scraper.go:96: Fetching road page: M4 (Ireland)
+14:00:11 scraper.go:96: Fetching road page: M40
+14:00:14 scraper.go:96: Fetching road page: M42
+14:00:18 scraper.go:96: Fetching road page: M48
+14:00:21 scraper.go:96: Fetching road page: M5
+14:00:25 scraper.go:96: Fetching road page: M54
+14:00:29 scraper.go:96: Fetching road page: M56
+14:00:32 scraper.go:96: Fetching road page: M6
+14:00:36 scraper.go:96: Fetching road page: M6 (Ireland)
+14:00:40 scraper.go:96: Fetching road page: M6 Toll
+14:00:44 scraper.go:96: Fetching road page: M61
+14:00:48 scraper.go:96: Fetching road page: M62
+14:00:51 scraper.go:96: Fetching road page: M65
+14:00:55 scraper.go:96: Fetching road page: M7 (Ireland)
+14:00:59 scraper.go:96: Fetching road page: M74
+14:01:02 scraper.go:96: Fetching road page: M8
+14:01:06 scraper.go:96: Fetching road page: M8 (Ireland)
+14:01:09 scraper.go:96: Fetching road page: M80
+14:01:12 scraper.go:96: Fetching road page: M9
+14:01:16 scraper.go:96: Fetching road page: M9 (Ireland)
+14:01:20 scraper.go:96: Fetching road page: M90
+14:01:23 scraper.go:96: Fetching road page: N1 and A1
+14:01:27 scraper.go:96: Fetching road page: N3
+14:01:31 scraper.go:96: Fetching road page: N7
+14:01:35 scraper.go:107: Found 439 unique service listings
+14:01:35 scraper.go:126: Fetching detail: South Mimms
+14:01:39 scraper.go:126: Fetching detail: Baldock
+14:01:43 scraper.go:126: Fetching detail: Astwick
+14:01:48 scraper.go:126: Fetching detail: Wyboston
+14:02:02 scraper.go:126: Fetching detail: Brampton
+14:02:17 scraper.go:126: Fetching detail: Sawtry
+14:02:21 scraper.go:126: Fetching detail: Peterborough
+14:02:32 scraper.go:238: warning: could not geocode Peterborough: no geocoding results
+14:02:32 scraper.go:126: Fetching detail: Kates Cabin
+14:02:47 scraper.go:126: Fetching detail: Stibbington
+14:03:02 scraper.go:126: Fetching detail: Wittering
+14:03:18 main.go:89: Stored 10 services so far (8.6 min elapsed)...
+14:03:18 scraper.go:126: Fetching detail: Bloody Oaks
+14:03:32 scraper.go:126: Fetching detail: Ram Jam
+14:03:47 scraper.go:126: Fetching detail: Colsterworth
+14:04:02 scraper.go:126: Fetching detail: Colsterworth (North)
+14:04:17 scraper.go:126: Fetching detail: Great Ponton
+14:04:32 scraper.go:126: Fetching detail: Grantham North
+14:04:47 scraper.go:126: Fetching detail: Foston
+14:05:02 scraper.go:126: Fetching detail: Newark
+14:05:17 scraper.go:126: Fetching detail: North Muskham
+14:05:32 scraper.go:126: Fetching detail: Cromwell
+14:05:47 main.go:89: Stored 20 services so far (11.1 min elapsed)...
+14:05:47 scraper.go:126: Fetching detail: Markham Moor
+14:06:03 scraper.go:126: Fetching detail: Blyth
+14:06:06 scraper.go:126: Fetching detail: Carcroft
+14:06:17 scraper.go:126: Fetching detail: Barnsdale Bar
+14:06:32 scraper.go:126: Fetching detail: Darrington
+14:06:48 scraper.go:126: Fetching detail: Ferrybridge
+14:06:52 scraper.go:126: Fetching detail: Wetherby
+14:06:55 scraper.go:126: Fetching detail: Leeming Bar
+14:06:59 scraper.go:126: Fetching detail: Scotch Corner
+14:07:03 scraper.go:126: Fetching detail: Barton Park
+14:07:07 main.go:89: Stored 30 services so far (12.4 min elapsed)...
+14:07:07 scraper.go:126: Fetching detail: Durham
+14:07:11 scraper.go:126: Fetching detail: Washington
+14:07:15 scraper.go:126: Fetching detail: Seaton Burn
+14:07:19 scraper.go:126: Fetching detail: Stannington
+14:07:34 scraper.go:126: Fetching detail: Cawledge
+14:07:48 scraper.go:126: Fetching detail: Willowtree
+14:08:04 scraper.go:126: Fetching detail: Adderstone
+14:08:19 scraper.go:126: Fetching detail: Lindisfarne
+14:08:34 scraper.go:126: Fetching detail: Monktonhall
+14:08:49 scraper.go:126: Fetching detail: Ely
+14:09:04 main.go:89: Stored 40 services so far (14.4 min elapsed)...
+14:09:04 scraper.go:126: Fetching detail: Littleport
+14:09:19 scraper.go:126: Fetching detail: Stone Cross
+14:09:34 scraper.go:126: Fetching detail: Fourwentways
+14:09:49 scraper.go:126: Fetching detail: Worsted
+14:10:03 scraper.go:126: Fetching detail: Newmarket
+14:10:19 scraper.go:126: Fetching detail: Milford
+14:10:34 scraper.go:126: Fetching detail: Barton Mills
+14:10:49 scraper.go:126: Fetching detail: Thetford
+14:11:04 scraper.go:126: Fetching detail: Attleborough
+14:11:19 scraper.go:126: Fetching detail: Thickthorn
+14:11:34 main.go:89: Stored 50 services so far (16.9 min elapsed)...
+14:11:34 scraper.go:126: Fetching detail: South Weald
+14:11:49 scraper.go:126: Fetching detail: Brentwood
+14:12:04 scraper.go:126: Fetching detail: Chelmsford
+14:12:19 scraper.go:126: Fetching detail: Feering
+14:12:34 scraper.go:126: Fetching detail: Colchester
+14:12:49 scraper.go:126: Fetching detail: Bentley
+14:13:04 scraper.go:126: Fetching detail: Capelgate
+14:13:07 scraper.go:126: Fetching detail: Orwell
+14:13:19 scraper.go:126: Fetching detail: Martlesham Heath
+14:13:34 scraper.go:126: Fetching detail: Darsham
+14:13:49 main.go:89: Stored 60 services so far (19.1 min elapsed)...
+14:13:49 scraper.go:126: Fetching detail: Birchanger Green
+14:13:52 scraper.go:126: Fetching detail: Stansted
+14:14:04 scraper.go:126: Fetching detail: Great Dunmow
+14:14:19 scraper.go:126: Fetching detail: Braintree
+14:14:34 scraper.go:126: Fetching detail: Galleys Corner
+14:14:49 scraper.go:126: Fetching detail: Ardleigh South
+14:15:04 scraper.go:126: Fetching detail: East Horndon
+14:15:19 scraper.go:126: Fetching detail: Hovefield
+14:15:34 scraper.go:126: Fetching detail: Thurrock
+14:15:38 scraper.go:126: Fetching detail: Orsett
+14:15:49 scraper.go:238: warning: could not geocode Orsett: no geocoding results
+14:15:49 main.go:89: Stored 70 services so far (21.1 min elapsed)...
+14:15:49 scraper.go:126: Fetching detail: Rothwell Truckstop
+14:16:04 scraper.go:126: Fetching detail: Rothwell
+14:16:19 scraper.go:126: Fetching detail: Kettering
+14:16:34 scraper.go:126: Fetching detail: Thrapston
+14:16:49 scraper.go:126: Fetching detail: Spaldwick
+14:17:04 scraper.go:126: Fetching detail: Cambridge
+14:17:19 scraper.go:126: Fetching detail: Tothill
+14:17:34 scraper.go:126: Fetching detail: Beacon Hill
+14:17:49 scraper.go:126: Fetching detail: Barnetby
+14:17:53 scraper.go:126: Fetching detail: Caenby Corner
+14:18:04 main.go:89: Stored 80 services so far (23.4 min elapsed)...
+14:18:04 scraper.go:126: Fetching detail: Sleaford
+14:18:19 scraper.go:126: Fetching detail: Eye
+14:18:34 scraper.go:126: Fetching detail: Boongate
+14:18:49 scraper.go:126: Fetching detail: Spalding
+14:19:04 scraper.go:126: Fetching detail: Springfields
+14:19:19 scraper.go:126: Fetching detail: Sutterton
+14:19:34 scraper.go:126: Fetching detail: Partney
+14:19:49 scraper.go:126: Fetching detail: Fairfield
+14:20:04 scraper.go:126: Fetching detail: Moor Farm
+14:20:19 scraper.go:126: Fetching detail: Easington
+14:20:34 main.go:89: Stored 90 services so far (25.9 min elapsed)...
+14:20:34 scraper.go:126: Fetching detail: Elwick
+14:20:49 scraper.go:126: Fetching detail: Wynyard Park
+14:21:04 scraper.go:126: Fetching detail: Ingleby Arncliffe
+14:21:19 scraper.go:126: Fetching detail: Thirsk
+14:21:34 scraper.go:126: Fetching detail: Gristhwaite
+14:21:49 scraper.go:126: Fetching detail: Kings Lynn
+14:22:04 scraper.go:126: Fetching detail: Long Sutton
+14:22:19 scraper.go:126: Fetching detail: Bicker Bar
+14:22:34 scraper.go:126: Fetching detail: Winthorpe
+14:22:49 scraper.go:126: Fetching detail: Doncaster (North)
+14:22:53 main.go:89: Stored 100 services so far (28.2 min elapsed)...
+14:22:53 scraper.go:126: Fetching detail: Luxmore
+14:22:57 scraper.go:126: Fetching detail: Shooters Hill
+14:23:04 scraper.go:126: Fetching detail: Blendon
+14:23:19 scraper.go:126: Fetching detail: Tollgate
+14:23:34 scraper.go:126: Fetching detail: Medway
+14:23:37 scraper.go:126: Fetching detail: Gate
+14:23:49 scraper.go:126: Fetching detail: Harbledown
+14:24:04 scraper.go:126: Fetching detail: Jubilee
+14:24:19 scraper.go:126: Fetching detail: Swanley
+14:24:23 scraper.go:126: Fetching detail: Maidstone
+14:24:27 main.go:89: Stored 110 services so far (29.8 min elapsed)...
+14:24:27 scraper.go:126: Fetching detail: Ashford International truckstop
+14:24:31 scraper.go:126: Fetching detail: Folkestone
+14:24:34 scraper.go:126: Fetching detail: Chimes
+14:24:37 scraper.go:126: Fetching detail: Tunbridge Wells
+14:24:52 scraper.go:126: Fetching detail: Maresfield
+14:25:07 scraper.go:126: Fetching detail: Boship
+14:25:22 scraper.go:126: Fetching detail: Polegate
+14:25:37 scraper.go:126: Fetching detail: Pease Pottage
+14:25:52 scraper.go:126: Fetching detail: Handcross
+14:26:08 scraper.go:126: Fetching detail: Jeremys Corner
+14:26:22 main.go:89: Stored 120 services so far (31.7 min elapsed)...
+14:26:22 scraper.go:126: Fetching detail: Hickstead
+14:26:37 scraper.go:126: Fetching detail: Pyecombe (North)
+14:26:53 scraper.go:126: Fetching detail: Pyecombe (South)
+14:27:07 scraper.go:126: Fetching detail: Faygate
+14:27:22 scraper.go:126: Fetching detail: Horsham
+14:27:38 scraper.go:126: Fetching detail: Hop Oast
+14:27:52 scraper.go:126: Fetching detail: Buckbarn
+14:28:07 scraper.go:126: Fetching detail: Ashington
+14:28:23 scraper.go:126: Fetching detail: Detling Hill
+14:28:38 scraper.go:126: Fetching detail: Bobbing Corner
+14:28:52 main.go:89: Stored 130 services so far (34.2 min elapsed)...
+14:28:52 scraper.go:126: Fetching detail: Queenborough
+14:29:08 scraper.go:126: Fetching detail: Farlington
+14:29:23 scraper.go:126: Fetching detail: Emsworth
+14:29:38 scraper.go:126: Fetching detail: Stockbridge
+14:29:53 scraper.go:126: Fetching detail: Kingsham
+14:30:08 scraper.go:126: Fetching detail: Fontwell
+14:30:23 scraper.go:126: Fetching detail: Crossbush
+14:30:38 scraper.go:126: Fetching detail: Pevensey
+14:30:53 scraper.go:126: Fetching detail: Thanet Way
+14:31:07 scraper.go:126: Fetching detail: Minster
+14:31:23 main.go:89: Stored 140 services so far (36.7 min elapsed)...
+14:31:23 scraper.go:126: Fetching detail: Wisley
+14:31:38 scraper.go:126: Fetching detail: Eashing
+14:31:53 scraper.go:126: Fetching detail: Liphook
+14:32:08 scraper.go:126: Fetching detail: Petersfield
+14:32:23 scraper.go:126: Fetching detail: Micheldever
+14:32:38 scraper.go:126: Fetching detail: Popham
+14:32:53 scraper.go:126: Fetching detail: Barton Stacey
+14:33:08 scraper.go:126: Fetching detail: The Buck
+14:33:23 scraper.go:126: Fetching detail: Weyhill
+14:33:38 scraper.go:126: Fetching detail: Solstice
+14:33:53 main.go:89: Stored 150 services so far (39.2 min elapsed)...
+14:33:53 scraper.go:126: Fetching detail: Countess
+14:34:08 scraper.go:126: Fetching detail: Willoughby Hedge
+14:34:23 scraper.go:126: Fetching detail: Hazelgrove
+14:34:38 scraper.go:126: Fetching detail: Podimore
+14:34:53 scraper.go:126: Fetching detail: Townsend
+14:35:08 scraper.go:126: Fetching detail: Cartgate picnic area
+14:35:23 scraper.go:126: Fetching detail: Cartgate Garage
+14:35:27 scraper.go:126: Fetching detail: Ilminster
+14:35:38 scraper.go:126: Fetching detail: Honiton
+14:35:53 scraper.go:126: Fetching detail: Exeter
+14:35:56 main.go:89: Stored 160 services so far (41.3 min elapsed)...
+14:35:56 scraper.go:126: Fetching detail: Whiddon Down
+14:36:08 scraper.go:126: Fetching detail: Whitehouse
+14:36:23 scraper.go:126: Fetching detail: Sourton Cross
+14:36:38 scraper.go:126: Fetching detail: Bodmin Moor
+14:36:53 scraper.go:126: Fetching detail: Penlan
+14:37:08 scraper.go:126: Fetching detail: Cornwall
+14:37:23 scraper.go:126: Fetching detail: Penhale
+14:37:38 scraper.go:126: Fetching detail: Carland Cross
+14:37:53 scraper.go:126: Fetching detail: Chiverton Cross
+14:38:08 scraper.go:126: Fetching detail: Hayle
+14:38:23 main.go:89: Stored 170 services so far (43.7 min elapsed)...
+14:38:23 scraper.go:126: Fetching detail: Hogs Back
+14:38:38 scraper.go:126: Fetching detail: Farnham
+14:38:53 scraper.go:126: Fetching detail: Rownhams
+14:38:56 scraper.go:126: Fetching detail: Rufus Stone
+14:39:08 scraper.go:126: Fetching detail: Picket Post
+14:39:23 scraper.go:126: Fetching detail: Ringwood
+14:39:38 scraper.go:126: Fetching detail: Kilmington Cross
+14:39:53 scraper.go:126: Fetching detail: Sutton Scotney
+14:40:08 scraper.go:126: Fetching detail: Tot Hill
+14:40:23 scraper.go:126: Fetching detail: Chieveley
+14:40:26 main.go:89: Stored 180 services so far (45.8 min elapsed)...
+14:40:26 scraper.go:126: Fetching detail: Berkshire Downs
+14:40:38 scraper.go:126: Fetching detail: Milton Heights
+14:40:53 scraper.go:126: Fetching detail: Peartree
+14:41:08 scraper.go:126: Fetching detail: Family Farm
+14:41:23 scraper.go:126: Fetching detail: Weston-on-the-Green
+14:41:26 scraper.go:126: Fetching detail: Chippenham Pit Stop
+14:41:38 scraper.go:126: Fetching detail: Chippenham
+14:41:53 scraper.go:126: Fetching detail: Warminster
+14:42:08 scraper.go:126: Fetching detail: Beckington
+14:42:23 scraper.go:126: Fetching detail: West Wellow
+14:42:38 main.go:89: Stored 190 services so far (47.9 min elapsed)...
+14:42:38 scraper.go:126: Fetching detail: Woodside
+14:42:53 scraper.go:126: Fetching detail: Tiverton
+14:43:08 scraper.go:126: Fetching detail: Nunney Catch
+14:43:23 scraper.go:126: Fetching detail: Commerce Park
+14:43:38 scraper.go:126: Fetching detail: Alfreton
+14:43:54 scraper.go:126: Fetching detail: Derby and Burton
+14:44:08 scraper.go:126: Fetching detail: Willington
+14:44:23 scraper.go:126: Fetching detail: Fradley
+14:44:39 scraper.go:126: Fetching detail: Hardwicke
+14:44:53 scraper.go:126: Fetching detail: Telegraph Hill
+14:45:08 main.go:89: Stored 200 services so far (50.4 min elapsed)...
+14:45:08 scraper.go:126: Fetching detail: Winning Post
+14:45:23 scraper.go:126: Fetching detail: Peartree Cross
+14:45:38 scraper.go:126: Fetching detail: Smithaleigh
+14:45:53 scraper.go:126: Fetching detail: Saltash
+14:46:08 scraper.go:126: Fetching detail: Roundswell
+14:46:23 scraper.go:126: Fetching detail: St Kew
+14:46:38 scraper.go:126: Fetching detail: Oxford
+14:46:43 scraper.go:126: Fetching detail: Eynsham
+14:46:53 scraper.go:126: Fetching detail: Acre Hill
+14:46:57 scraper.go:126: Fetching detail: Witney
+14:47:08 main.go:89: Stored 210 services so far (52.5 min elapsed)...
+14:47:08 scraper.go:126: Fetching detail: Ducklington
+14:47:23 scraper.go:126: Fetching detail: Ross Spur
+14:47:38 scraper.go:126: Fetching detail: Daff-Y-Nant
+14:47:53 scraper.go:126: Fetching detail: Symonds Yat
+14:48:08 scraper.go:126: Fetching detail: Monmouth
+14:48:23 scraper.go:238: warning: could not geocode Monmouth: no geocoding results
+14:48:23 scraper.go:126: Fetching detail: Bourne End
+14:48:38 scraper.go:126: Fetching detail: Bicester
+14:48:53 scraper.go:126: Fetching detail: Whitchurch
+14:49:08 scraper.go:126: Fetching detail: Seven Bridges
+14:49:23 scraper.go:126: Fetching detail: Calcutt
+14:49:27 main.go:89: Stored 220 services so far (54.8 min elapsed)...
+14:49:27 scraper.go:126: Fetching detail: Cirencester
+14:49:38 scraper.go:126: Fetching detail: Centurion
+14:49:53 scraper.go:126: Fetching detail: Newtown Cross
+14:50:09 scraper.go:126: Fetching detail: Northside
+14:50:24 scraper.go:126: Fetching detail: Oldbury
+14:50:38 scraper.go:126: Fetching detail: Thame
+14:50:53 scraper.go:126: Fetching detail: Hopwood Park
+14:50:57 scraper.go:126: Fetching detail: Solihull
+14:51:01 scraper.go:126: Fetching detail: Tamworth
+14:51:05 scraper.go:126: Fetching detail: Appleby Magna
+14:51:09 main.go:89: Stored 230 services so far (56.5 min elapsed)...
+14:51:09 scraper.go:126: Fetching detail: Ashby de la Zouch
+14:51:13 scraper.go:126: Fetching detail: Donington
+14:51:17 scraper.go:126: Fetching detail: Buckingham
+14:51:20 scraper.go:126: Fetching detail: Marston Moretaine
+14:51:36 scraper.go:126: Fetching detail: Bedford
+14:51:50 scraper.go:126: Fetching detail: Rowborough
+14:52:06 scraper.go:126: Fetching detail: Cherwell Valley
+14:52:09 scraper.go:126: Fetching detail: Baynards Green
+14:52:20 scraper.go:126: Fetching detail: Brackley
+14:52:36 scraper.go:126: Fetching detail: Towcester
+14:52:51 main.go:89: Stored 240 services so far (58.2 min elapsed)...
+14:52:51 scraper.go:126: Fetching detail: Northampton
+14:52:55 scraper.go:126: Fetching detail: Moulton
+14:53:06 scraper.go:126: Fetching detail: Yarnton
+14:53:20 scraper.go:126: Fetching detail: Evesham
+14:53:35 scraper.go:126: Fetching detail: Crossgates
+14:53:51 scraper.go:126: Fetching detail: Nuneaton
+14:54:05 scraper.go:126: Fetching detail: Hartlebury
+14:54:20 scraper.go:126: Fetching detail: Birmingham Airport
+14:54:35 scraper.go:126: Fetching detail: Bickenhill
+14:54:50 scraper.go:126: Fetching detail: Oak
+14:55:05 main.go:89: Stored 250 services so far (60.4 min elapsed)...
+14:55:05 scraper.go:126: Fetching detail: Canley Ford
+14:55:21 scraper.go:126: Fetching detail: Stonebridge
+14:55:36 scraper.go:126: Fetching detail: Mangrove
+14:55:51 scraper.go:126: Fetching detail: Grange Farm
+14:56:06 scraper.go:126: Fetching detail: Collingtree
+14:56:20 scraper.go:126: Fetching detail: Nene Valley
+14:56:36 scraper.go:126: Fetching detail: Wellingborough
+14:56:51 scraper.go:126: Fetching detail: Rushden
+14:57:06 scraper.go:126: Fetching detail: Raunds
+14:57:21 scraper.go:126: Fetching detail: Country
+14:57:36 main.go:89: Stored 260 services so far (62.9 min elapsed)...
+14:57:36 scraper.go:126: Fetching detail: Teddington Hands
+14:57:51 scraper.go:126: Fetching detail: Vale
+14:58:06 scraper.go:126: Fetching detail: Four Pools
+14:58:21 scraper.go:126: Fetching detail: Oversley Mill
+14:58:36 scraper.go:126: Fetching detail: Budbrooke
+14:58:51 scraper.go:126: Fetching detail: Binley
+14:59:06 scraper.go:126: Fetching detail: Leicester Forest East
+14:59:09 scraper.go:126: Fetching detail: Leicester North
+14:59:21 scraper.go:126: Fetching detail: Thrussington
+14:59:36 scraper.go:126: Fetching detail: Hickling
+14:59:51 main.go:89: Stored 270 services so far (65.2 min elapsed)...
+14:59:51 scraper.go:126: Fetching detail: Interchange
+14:59:55 scraper.go:126: Fetching detail: Thorpe on the Hill
+15:00:06 scraper.go:126: Fetching detail: Doddington
+15:00:21 scraper.go:126: Fetching detail: Morcott
+15:00:36 scraper.go:126: Fetching detail: Eye Green
+15:00:51 scraper.go:126: Fetching detail: Swaffham
+15:01:06 scraper.go:126: Fetching detail: Necton
+15:01:21 scraper.go:126: Fetching detail: Acle
+15:01:36 scraper.go:126: Fetching detail: Mile End
+15:01:51 scraper.go:126: Fetching detail: Moreton Bridge
+15:02:06 main.go:89: Stored 280 services so far (67.4 min elapsed)...
+15:02:06 scraper.go:126: Fetching detail: Gledrid
+15:02:21 scraper.go:126: Fetching detail: Ruabon
+15:02:36 scraper.go:126: Fetching detail: Rhostyllen
+15:02:51 scraper.go:126: Fetching detail: Whitley
+15:03:06 scraper.go:126: Fetching detail: Battlefield
+15:03:21 scraper.go:126: Fetching detail: Shrewsbury
+15:03:36 scraper.go:126: Fetching detail: Milton Keynes
+15:03:51 scraper.go:126: Fetching detail: Lime Kilns
+15:04:06 scraper.go:126: Fetching detail: Dodwells
+15:04:09 scraper.go:126: Fetching detail: Nesscliffe
+15:04:21 main.go:89: Stored 290 services so far (69.7 min elapsed)...
+15:04:21 scraper.go:126: Fetching detail: Bangor
+15:04:36 scraper.go:126: Fetching detail: Markfield
+15:04:51 scraper.go:126: Fetching detail: Derby South
+15:05:06 scraper.go:126: Fetching detail: Uttoxeter
+15:05:21 scraper.go:126: Fetching detail: Uttoxeter (West)
+15:05:36 scraper.go:126: Fetching detail: Browns Blue
+15:05:51 scraper.go:126: Fetching detail: Orme View
+15:06:06 scraper.go:126: Fetching detail: Llanddulas
+15:06:21 scraper.go:126: Fetching detail: Kinmel Park
+15:06:36 scraper.go:126: Fetching detail: Northop Hall
+15:06:51 main.go:89: Stored 300 services so far (72.2 min elapsed)...
+15:06:51 scraper.go:126: Fetching detail: Gateway
+15:07:06 scraper.go:126: Fetching detail: Saughall
+15:07:10 scraper.go:126: Fetching detail: Ollerton
+15:07:21 scraper.go:126: Fetching detail: Parkway
+15:07:36 scraper.go:126: Fetching detail: Worksop
+15:07:51 scraper.go:126: Fetching detail: Tickled Trout
+15:08:06 scraper.go:126: Fetching detail: Barrow
+15:08:21 scraper.go:126: Fetching detail: Skipbridge
+15:08:36 scraper.go:126: Fetching detail: Poppleton
+15:08:51 scraper.go:126: Fetching detail: Newby Bridge
+15:09:06 main.go:89: Stored 310 services so far (74.4 min elapsed)...
+15:09:06 scraper.go:126: Fetching detail: Greystones
+15:09:21 scraper.go:126: Fetching detail: Prizet
+15:09:36 scraper.go:126: Fetching detail: Ings
+15:09:51 scraper.go:126: Fetching detail: Market Harborough
+15:10:06 scraper.go:126: Fetching detail: Carnforth
+15:10:10 scraper.go:126: Fetching detail: Glews
+15:10:21 scraper.go:126: Fetching detail: Coastways
+15:10:36 scraper.go:126: Fetching detail: West Cave
+15:10:51 scraper.go:126: Fetching detail: Beacon
+15:11:06 scraper.go:126: Fetching detail: South Cave
+15:11:21 main.go:89: Stored 320 services so far (76.7 min elapsed)...
+15:11:21 scraper.go:126: Fetching detail: Grand Dale
+15:11:36 scraper.go:126: Fetching detail: Hull West
+15:11:51 scraper.go:126: Fetching detail: Rheged
+15:12:06 scraper.go:126: Fetching detail: Penrith
+15:12:21 scraper.go:126: Fetching detail: Carlisle
+15:12:36 scraper.go:126: Fetching detail: Sedgefield
+15:12:51 scraper.go:126: Fetching detail: Dreghorn
+15:13:06 scraper.go:126: Fetching detail: Bothwell
+15:13:10 scraper.go:126: Fetching detail: Hamilton
+15:13:14 scraper.go:126: Fetching detail: Route 74 truckstop
+15:13:18 main.go:89: Stored 330 services so far (78.6 min elapsed)...
+15:13:18 scraper.go:126: Fetching detail: Cairn Lodge
+15:13:22 scraper.go:126: Fetching detail: Abington
+15:13:26 scraper.go:126: Fetching detail: Annandale Water
+15:13:29 scraper.go:126: Fetching detail: Gretna
+15:13:33 scraper.go:126: Fetching detail: Kilmarnock
+15:13:36 scraper.go:126: Fetching detail: Balhaldie
+15:13:51 scraper.go:126: Fetching detail: Broxden
+15:13:55 scraper.go:126: Fetching detail: Ballinluig
+15:14:06 scraper.go:126: Fetching detail: Newtonmore
+15:14:21 scraper.go:126: Fetching detail: Skiach
+15:14:36 main.go:89: Stored 340 services so far (79.9 min elapsed)...
+15:14:36 scraper.go:126: Fetching detail: Forthview
+15:14:40 scraper.go:126: Fetching detail: Ferrymuir
+15:14:45 scraper.go:126: Fetching detail: Kinross
+15:14:49 scraper.go:126: Fetching detail: Finavon
+15:14:52 scraper.go:126: Fetching detail: Stracathro
+15:15:07 scraper.go:126: Fetching detail: London Gateway
+15:15:11 scraper.go:126: Fetching detail: Toddington
+15:15:15 scraper.go:126: Fetching detail: Newport Pagnell
+15:15:19 scraper.go:126: Fetching detail: Watford Gap
+15:15:22 scraper.go:126: Fetching detail: Trowell
+15:15:25 main.go:89: Stored 350 services so far (80.7 min elapsed)...
+15:15:25 scraper.go:126: Fetching detail: Tibshelf
+15:15:30 scraper.go:126: Fetching detail: Junction 29 truckstop
+15:15:34 scraper.go:126: Fetching detail: Woodall
+15:15:38 scraper.go:126: Fetching detail: Rotherham
+15:15:42 scraper.go:126: Fetching detail: Woolley Edge
+15:15:45 scraper.go:126: Fetching detail: Leeds Skelton Lake
+15:15:49 scraper.go:126: Fetching detail: Lusk
+15:15:53 scraper.go:238: warning: could not geocode Lusk: no geocoding results
+15:15:53 scraper.go:126: Fetching detail: Castlebellingham
+15:16:08 scraper.go:238: warning: could not geocode Castlebellingham: no geocoding results
+15:16:08 scraper.go:126: Fetching detail: Lisburn
+15:16:23 scraper.go:238: warning: could not geocode Lisburn: no geocoding results
+15:16:23 scraper.go:126: Fetching detail: Cohannon
+15:16:26 main.go:89: Stored 360 services so far (81.8 min elapsed)...
+15:16:26 scraper.go:126: Fetching detail: Wicklow
+15:16:38 scraper.go:238: warning: could not geocode Wicklow: no geocoding results
+15:16:38 scraper.go:126: Fetching detail: Gorey
+15:16:53 scraper.go:238: warning: could not geocode Gorey: no geocoding results
+15:16:53 scraper.go:126: Fetching detail: Templepatrick
+15:16:57 scraper.go:126: Fetching detail: Clacket Lane
+15:17:00 scraper.go:126: Fetching detail: Cobham
+15:17:04 scraper.go:126: Fetching detail: Fleet
+15:17:08 scraper.go:126: Fetching detail: Winchester
+15:17:11 scraper.go:126: Fetching detail: Dunshaughlin
+15:17:15 scraper.go:238: warning: could not geocode Dunshaughlin: no geocoding results
+15:17:15 scraper.go:126: Fetching detail: Heston
+15:17:20 scraper.go:126: Fetching detail: Reading
+15:17:23 main.go:89: Stored 370 services so far (82.7 min elapsed)...
+15:17:23 scraper.go:126: Fetching detail: Membury
+15:17:27 scraper.go:126: Fetching detail: Leigh Delamere
+15:17:30 scraper.go:126: Fetching detail: Severn View
+15:17:34 scraper.go:126: Fetching detail: Magor
+15:17:37 scraper.go:126: Fetching detail: Cardiff Gate
+15:17:41 scraper.go:126: Fetching detail: Cardiff West
+15:17:45 scraper.go:126: Fetching detail: Sarn Park
+15:17:48 scraper.go:126: Fetching detail: Swansea West
+15:17:52 scraper.go:126: Fetching detail: Pont Abraham
+15:17:56 scraper.go:126: Fetching detail: Enfield
+15:17:59 scraper.go:238: warning: could not geocode Enfield: no geocoding results
+15:17:59 main.go:89: Stored 380 services so far (83.3 min elapsed)...
+15:17:59 scraper.go:126: Fetching detail: Beaconsfield
+15:18:03 scraper.go:126: Fetching detail: Warwick
+15:18:07 scraper.go:126: Fetching detail: Frankley
+15:18:11 scraper.go:126: Fetching detail: Strensham
+15:18:15 scraper.go:126: Fetching detail: Gloucester
+15:18:19 scraper.go:126: Fetching detail: Michaelwood
+15:18:23 scraper.go:126: Fetching detail: Gordano
+15:18:27 scraper.go:238: warning: could not geocode Gordano: no geocoding results
+15:18:27 scraper.go:126: Fetching detail: Sedgemoor (North)
+15:18:30 scraper.go:126: Fetching detail: Sedgemoor (South)
+15:18:34 scraper.go:126: Fetching detail: Bridgwater
+15:18:38 main.go:89: Stored 390 services so far (83.9 min elapsed)...
+15:18:38 scraper.go:126: Fetching detail: Taunton Deane
+15:18:42 scraper.go:126: Fetching detail: Cullompton
+15:18:46 scraper.go:126: Fetching detail: Telford
+15:18:49 scraper.go:126: Fetching detail: Tatton
+15:18:53 scraper.go:126: Fetching detail: Lymm truckstop
+15:18:57 scraper.go:126: Fetching detail: Chester
+15:19:01 scraper.go:126: Fetching detail: Rugby
+15:19:05 scraper.go:126: Fetching detail: Corley
+15:19:09 scraper.go:126: Fetching detail: Hilton Park
+15:19:12 scraper.go:126: Fetching detail: Stafford (South)
+15:19:16 main.go:89: Stored 400 services so far (84.6 min elapsed)...
+15:19:16 scraper.go:126: Fetching detail: Stafford (North)
+15:19:19 scraper.go:126: Fetching detail: Keele
+15:19:23 scraper.go:126: Fetching detail: Sandbach
+15:19:26 scraper.go:126: Fetching detail: Knutsford
+15:19:30 scraper.go:126: Fetching detail: Charnock Richard
+15:19:34 scraper.go:126: Fetching detail: Lancaster
+15:19:38 scraper.go:126: Fetching detail: Burton-in-Kendal
+15:19:42 scraper.go:126: Fetching detail: Killington Lake
+15:19:45 scraper.go:126: Fetching detail: J38 truckstop
+15:19:49 scraper.go:126: Fetching detail: Tebay
+15:19:52 main.go:89: Stored 410 services so far (85.2 min elapsed)...
+15:19:52 scraper.go:126: Fetching detail: Southwaite
+15:19:56 scraper.go:126: Fetching detail: Todhills
+15:20:00 scraper.go:126: Fetching detail: Athlone
+15:20:04 scraper.go:238: warning: could not geocode Athlone: no geocoding results
+15:20:04 scraper.go:126: Fetching detail: Galway Plaza
+15:20:19 scraper.go:238: warning: could not geocode Galway Plaza: no geocoding results
+15:20:19 scraper.go:126: Fetching detail: Norton Canes
+15:20:34 scraper.go:238: warning: could not geocode Norton Canes: no geocoding results
+15:20:34 scraper.go:126: Fetching detail: Rivington
+15:20:38 scraper.go:126: Fetching detail: Burtonwood
+15:20:42 scraper.go:126: Fetching detail: Birch
+15:20:46 scraper.go:126: Fetching detail: Hartshead Moor
+15:20:49 scraper.go:126: Fetching detail: Blackburn with Darwen
+15:20:53 main.go:89: Stored 420 services so far (86.2 min elapsed)...
+15:20:53 scraper.go:126: Fetching detail: Junction 14 Mayfield
+15:20:57 scraper.go:238: warning: could not geocode Junction 14 Mayfield: no geocoding results
+15:20:57 scraper.go:126: Fetching detail: Barack Obama Plaza
+15:21:12 scraper.go:238: warning: could not geocode Barack Obama Plaza: no geocoding results
+15:21:12 scraper.go:126: Fetching detail: Birdhill
+15:21:27 scraper.go:238: warning: could not geocode Birdhill: no geocoding results
+15:21:27 scraper.go:126: Fetching detail: Heart of Scotland (Harthill)
+15:21:30 scraper.go:126: Fetching detail: Manor Stone
+15:21:42 scraper.go:238: warning: could not geocode Manor Stone: no geocoding results
+15:21:42 scraper.go:126: Fetching detail: Cashel
+15:21:57 scraper.go:238: warning: could not geocode Cashel: no geocoding results
+15:21:57 scraper.go:126: Fetching detail: Fermoy
+15:22:12 scraper.go:238: warning: could not geocode Fermoy: no geocoding results
+15:22:12 scraper.go:126: Fetching detail: Old Inns
+15:22:16 scraper.go:126: Fetching detail: Stirling
+15:22:19 scraper.go:126: Fetching detail: Kilcullen
+15:22:27 scraper.go:238: warning: could not geocode Kilcullen: no geocoding results
+15:22:27 main.go:89: Stored 430 services so far (87.8 min elapsed)...
+15:22:27 scraper.go:126: Fetching detail: Carlow
+15:22:42 scraper.go:238: warning: could not geocode Carlow: no geocoding results
+15:22:42 scraper.go:126: Fetching detail: Paulstown
+15:22:57 scraper.go:238: warning: could not geocode Paulstown: no geocoding results
+15:22:57 scraper.go:126: Fetching detail: Lusk
+15:23:12 scraper.go:238: warning: could not geocode Lusk: no geocoding results
+15:23:12 scraper.go:126: Fetching detail: Castlebellingham
+15:23:27 scraper.go:238: warning: could not geocode Castlebellingham: no geocoding results
+15:23:27 scraper.go:126: Fetching detail: Dublin Road
+15:23:42 scraper.go:126: Fetching detail: Barbican
+15:23:57 scraper.go:126: Fetching detail: Park Ri
+15:24:12 scraper.go:238: warning: could not geocode Park Ri: no geocoding results
+15:24:12 scraper.go:126: Fetching detail: Kill
+15:24:27 scraper.go:238: warning: could not geocode Kill: no geocoding results
+15:24:27 scraper.go:126: Fetching detail: Rathcoole
+15:24:42 scraper.go:238: warning: could not geocode Rathcoole: no geocoding results
+15:24:42 scraper.go:135: Scrape complete.
+
+── Scrape complete ──────────────────────────────
+  Services scraped this run: 439
+  Total in database:         437
+  With fuel:                 340
+  With EV charging:          252
+  Elapsed:                   1h30m1s
+─────────────────────────────────────────────────
