@@ -863,7 +863,6 @@ func TestTemplateStopPicks(t *testing.T) {
 		`<option value="">Automatic (let the planner choose)</option>`, // on the pinned stop
 		`<option value="chosen" selected>1h · CHOSEN</option>`,         // pinned, unranked: no "#"
 		`<option value="auto:auto" selected>AUTO (automatic)</option>`, // the automatic stop
-		`<option value="" selected>Choose a stop here…</option>`,       // the gap
 		`<option value="other">2h30 · OTHER · #2</option>`,
 		`<span class="badge">your pick</span>`,
 		`<input type="hidden" name="pins_for" value="` + html.EscapeString(journey) + `">`,
@@ -876,10 +875,10 @@ func TestTemplateStopPicks(t *testing.T) {
 	// Round trip: what each dropdown would submit, plus pins_for.
 	q := url.Values{"pins_for": {journey}}
 	selects := regexp.MustCompile(`(?s)<select name="pin"[^>]*>(.*?)</select>`).FindAllStringSubmatch(page, -1)
-	// The pin, the automatic stop, and the gap at 5h (which offers the
-	// stops around it to pick from).
-	if len(selects) != 3 {
-		t.Fatalf("%d stop dropdowns, want 3", len(selects))
+	// The pin and the automatic stop. The gap at 5h has nothing to offer
+	// (everything is before the automatic stop above it), so no dropdown.
+	if len(selects) != 2 {
+		t.Fatalf("%d stop dropdowns, want 2", len(selects))
 	}
 	for _, sel := range selects {
 		chosen := regexp.MustCompile(`<option value="([^"]*)" selected>`).FindStringSubmatch(sel[1])
@@ -976,5 +975,24 @@ func TestPinsFromQueryLocksStopsAbove(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestTemplateGapPick checks a gap with services to offer gets a dropdown
+// whose default sends nothing.
+func TestTemplateGapPick(t *testing.T) {
+	gap := planner.Stop{Target: time.Hour, At: time.Hour, Gap: true, Options: []planner.Option{
+		{Service: planner.RouteService{ServiceArea: models.ServiceArea{Slug: "near", Name: "Near"}, Rank: 2}, At: 40 * time.Minute},
+	}}
+	rows, numbers := numberStops([]planner.Stop{gap}, []planner.Leg{{}, {}})
+	data := pageData{Route: routeData{Geometry: []geo.Point{{Lat: 52, Lon: -1}, {Lat: 53, Lon: -1}}}, StopEvery: time.Hour, Itinerary: rows, StopNumbers: numbers}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, "index.html", data); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`<option value="" selected>Choose a stop here…</option>`, `<option value="near">40m · Near · #2</option>`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("missing %s", want)
+		}
 	}
 }

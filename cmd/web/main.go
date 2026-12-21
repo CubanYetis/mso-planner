@@ -767,9 +767,12 @@ func pinsFromQuery(query url.Values, journey string) []string {
 // chose, kept only if a stop after it is chosen (see pinsFromQuery).
 const autoPin = "auto:"
 
-// maxPins is how many chosen stops a request may carry: far more than a
-// real journey has stops, few enough that each costs next to nothing.
-const maxPins = 20
+// maxPins is how many chosen stops a request may carry. It counts the
+// automatic stops kept above a pick too (see pinsFromQuery), so it must be
+// more than any real itinerary's stops: automatic stops are at least 45
+// minutes apart on the shortest interval, so 50 is a 37-hour drive, and no
+// UK route comes near. It still bounds the work a public URL can ask for.
+const maxPins = 50
 
 // uniqueNonEmpty trims values and drops blanks and repeats, keeping order.
 func uniqueNonEmpty(values []string) []string {

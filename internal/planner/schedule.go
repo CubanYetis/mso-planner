@@ -152,13 +152,15 @@ func scheduleSegment(services []RouteService, routeMeters float64, routeTime, st
 }
 
 // addOptions fills in each stop's Options: the free candidates strictly
-// between its neighbouring pinned stops (or departure and destination),
-// plus the stop's own service if it's pinned, in journey order.
+// after the stop before it (chosen or automatic; picking a stop keeps the
+// automatic ones above it, so nothing may be offered ahead of them) and
+// before the next chosen stop (or departure and destination), plus the
+// stop's own service if it's pinned, in journey order.
 func addOptions(stops []Stop, free []RouteService, at func(RouteService) time.Duration, routeTime time.Duration) {
 	for i := range stops {
 		lo, hi := time.Duration(0), routeTime
 		for j := i - 1; j >= 0; j-- {
-			if stops[j].Pinned {
+			if !stops[j].Gap {
 				lo = stops[j].At
 				break
 			}

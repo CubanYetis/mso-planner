@@ -378,3 +378,21 @@ func TestFindPins(t *testing.T) {
 		t.Errorf("missing = %q, want [elsewhere]", missing)
 	}
 }
+
+// TestPlanOptionsStartAfterPreviousStop is a regression test: an automatic
+// stop offered services before the automatic stop above it, and picking
+// one put it ahead of the stop the traveller was keeping.
+func TestPlanOptionsStartAfterPreviousStop(t *testing.T) {
+	services, meters, routeTime := everyQuarterHour()
+	stops := Plan(services, nil, meters, routeTime, 150*time.Minute) // s200 @2h, s400 @4h
+	if got := describePlan(stops); strings.Join(got, " ") != "s200@2h0m0s s400@4h0m0s" {
+		t.Fatalf("plan = %v", got)
+	}
+	second := stops[1].Options
+	if len(second) == 0 || second[0].Service.Slug != "s225" {
+		t.Errorf("second stop's options start at %v, want s225 (just after stop 1, s200)", second[0].Service.Slug)
+	}
+	if first := stops[0].Options; first[0].Service.Slug != "s025" {
+		t.Errorf("first stop's options start at %v, want s025", first[0].Service.Slug)
+	}
+}
