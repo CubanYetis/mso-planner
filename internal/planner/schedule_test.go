@@ -256,16 +256,22 @@ func TestPlan(t *testing.T) {
 			want: []string{"pin:s100@1h0m0s", "s300@3h0m0s", "s500@5h0m0s"},
 		},
 		{
-			// Only the stops between neighbouring pins change: before the
-			// 4h pin the plan is as without it.
-			name: "a later pin keeps the stops before it",
-			pins: []string{"s450"},
-			want: []string{"s200@2h0m0s", "pin:s450@4h30m0s"},
+			// A pick is the stop it was picked as: nothing is added before
+			// it, even though 3h is past the 2h30 interval (and its leeway).
+			name: "a pick beyond the interval is still the first stop",
+			pins: []string{"s300"},
+			want: []string{"pin:s300@3h0m0s", "s500@5h0m0s"},
 		},
 		{
+			name: "nothing is added before a pin",
+			pins: []string{"s450"},
+			want: []string{"pin:s450@4h30m0s"},
+		},
+		{
+			// ...nor between pins: the pins are the itinerary up to the last.
 			name: "pins come out in journey order whatever order they're given",
 			pins: []string{"s600", "s100", "s100"},
-			want: []string{"pin:s100@1h0m0s", "s300@3h0m0s", "pin:s600@6h0m0s"},
+			want: []string{"pin:s100@1h0m0s", "pin:s600@6h0m0s"},
 		},
 	}
 	for _, tt := range tests {
@@ -303,7 +309,7 @@ func TestPlanGapsWithinSegment(t *testing.T) {
 // neighbouring pins, in journey order, including itself.
 func TestPlanOptions(t *testing.T) {
 	services, meters, routeTime := everyQuarterHour()
-	stops := Plan(services, byName(services, "s100", "s500"), meters, routeTime, 150*time.Minute)
+	stops := Plan(services, byName(services, "s100", "s400"), meters, routeTime, 150*time.Minute)
 	optionSlugs := func(s Stop) []string {
 		var out []string
 		for _, o := range s.Options {
@@ -311,20 +317,17 @@ func TestPlanOptions(t *testing.T) {
 		}
 		return out
 	}
-	// Plan: pin s100 @1h, s300 @3h (between the pins), pin s500 @5h, then
-	// nothing (7h is within 7h30's window).
-	if got := describePlan(stops); strings.Join(got, " ") != "pin:s100@1h0m0s s300@3h0m0s pin:s500@5h0m0s" {
+	// Plan: pin s100 @1h, pin s400 @4h, and nothing after: from 4h the next
+	// target is 6h30, and the 7h arrival is within its window.
+	got := describePlan(stops)
+	if strings.Join(got, " ") != "pin:s100@1h0m0s pin:s400@4h0m0s" {
 		t.Fatalf("plan = %v", got)
 	}
-	first := optionSlugs(stops[0]) // departure .. next pin (s500), so 25..475 km
-	if len(first) != 19 || first[0] != "s025" || first[18] != "s475" {
-		t.Errorf("first pin's options = %v, want s025..s475 (itself included, s500 not)", first)
+	first := optionSlugs(stops[0]) // departure .. next pin (s400), so 25..375 km
+	if len(first) != 15 || first[0] != "s025" || first[14] != "s375" {
+		t.Errorf("first pin's options = %v, want s025..s375 (itself included, s400 not)", first)
 	}
-	middle := optionSlugs(stops[1]) // between the two pins: 125..475 km
-	if len(middle) != 15 || middle[0] != "s125" || middle[14] != "s475" {
-		t.Errorf("middle stop's options = %v, want s125..s475", middle)
-	}
-	last := optionSlugs(stops[2]) // previous pin (s100) .. destination
+	last := optionSlugs(stops[1]) // previous pin (s100) .. destination
 	if len(last) != 23 || last[0] != "s125" || last[len(last)-1] != "s675" {
 		t.Errorf("last pin's options = %v, want s125..s675", last)
 	}
@@ -334,6 +337,17 @@ func TestPlanOptions(t *testing.T) {
 				t.Fatalf("options out of journey order: %v", optionSlugs(s))
 			}
 		}
+	}
+
+	// An automatic stop after the last pin offers what's between that pin
+	// and the destination.
+	stops = Plan(services, byName(services, "s100"), meters, routeTime, 150*time.Minute)
+	if got := describePlan(stops); strings.Join(got, " ") != "pin:s100@1h0m0s s300@3h0m0s s500@5h0m0s" {
+		t.Fatalf("plan = %v", got)
+	}
+	auto := optionSlugs(stops[1])
+	if len(auto) != 23 || auto[0] != "s125" || auto[len(auto)-1] != "s675" {
+		t.Errorf("automatic stop's options = %v, want s125..s675", auto)
 	}
 }
 
@@ -362,5 +376,23 @@ func TestFindPins(t *testing.T) {
 	}
 	if !reflect.DeepEqual(missing, []string{"elsewhere"}) {
 		t.Errorf("missing = %q, want [elsewhere]", missing)
+	}
+}
+
+// TestPlanOptionsStartAfterPreviousStop is a regression test: an automatic
+// stop offered services before the automatic stop above it, and picking
+// one put it ahead of the stop the traveller was keeping.
+func TestPlanOptionsStartAfterPreviousStop(t *testing.T) {
+	services, meters, routeTime := everyQuarterHour()
+	stops := Plan(services, nil, meters, routeTime, 150*time.Minute) // s200 @2h, s400 @4h
+	if got := describePlan(stops); strings.Join(got, " ") != "s200@2h0m0s s400@4h0m0s" {
+		t.Fatalf("plan = %v", got)
+	}
+	second := stops[1].Options
+	if len(second) == 0 || second[0].Service.Slug != "s225" {
+		t.Errorf("second stop's options start at %v, want s225 (just after stop 1, s200)", second[0].Service.Slug)
+	}
+	if first := stops[0].Options; first[0].Service.Slug != "s025" {
+		t.Errorf("first stop's options start at %v, want s025", first[0].Service.Slug)
 	}
 }

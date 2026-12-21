@@ -363,11 +363,12 @@
 
 {{/* A stop's dropdown: the current choice selected, and everything between
      its neighbouring chosen stops. Each sends a "pin": a service picked here,
-     or "" (automatic) to leave the planner to it. */}}
+     "" for none, or "auto:slug" for an automatic stop left alone, which the
+     server keeps only if a later stop is picked (see pinsFromQuery). */}}
 {{define "stop-pick"}}<select name="pin" form="search" class="stop-pick" data-replan aria-label="Choose this stop">
               {{if .Pinned}}<option value="">Automatic (let the planner choose)</option>
               {{else if .Gap}}<option value="" selected>Choose a stop here…</option>
-              {{else}}<option value="" selected>{{.Service.Name}} (automatic)</option>
+              {{else}}<option value="auto:{{.Service.Slug}}" selected>{{.Service.Name}} (automatic)</option>
               {{end}}{{$cur := .Service.Slug}}{{$pinned := .Pinned}}{{range .Options}}<option value="{{.Service.Slug}}"{{if and $pinned (eq .Service.Slug $cur)}} selected{{end}}>{{hm .At}} · {{.Service.Name}}{{if .Service.Rank}} · #{{.Service.Rank}}{{end}}</option>
               {{end}}</select>{{end}}
 
