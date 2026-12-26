@@ -29,6 +29,7 @@ import (
 	"github.com/BigRedS/mso-planner/internal/db"
 	"github.com/BigRedS/mso-planner/internal/geo"
 	"github.com/BigRedS/mso-planner/internal/models"
+	"github.com/BigRedS/mso-planner/internal/osm"
 	"github.com/BigRedS/mso-planner/internal/scraper"
 )
 
@@ -96,6 +97,21 @@ func main() {
 	}
 	if errors.Is(err, context.Canceled) {
 		log.Println("Stopped early: signal received. Progress so far is saved; re-run to continue.")
+	}
+
+	// Then place each service on its OpenStreetMap site. Only after a full
+	// scrape (so newly listed services get matched too), and not fatal: the
+	// planner falls back to MSO's points, and cmd/osm-sites can retry.
+	if err == nil {
+		log.Println("Fetching service areas from OpenStreetMap...")
+		osmCtx, cancelOSM := context.WithTimeout(ctx, 10*time.Minute)
+		report, osmErr := osm.Sync(osmCtx, pool, osm.NewClient(osm.URLFromEnv(), geoCfg.UserAgent()))
+		cancelOSM()
+		if osmErr != nil {
+			log.Printf("OSM sites not updated: %v (re-run with cmd/osm-sites)", osmErr)
+		} else {
+			log.Println(report)
+		}
 	}
 
 	elapsed := time.Since(start)

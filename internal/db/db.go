@@ -4,6 +4,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -230,6 +231,21 @@ CREATE TABLE IF NOT EXISTS place_search_cache (
 	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS also_accessible_from TEXT[];`,
 	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS site_type TEXT;`,
 	`ALTER TABLE service_areas ADD COLUMN IF NOT EXISTS mso_type TEXT;`,
+	// Where each service actually is, from OpenStreetMap (internal/osm):
+	// one row per mapped site, so two for a two-sided service.
+	`CREATE TABLE IF NOT EXISTS service_sites (
+    service_area_id INTEGER NOT NULL REFERENCES service_areas(id) ON DELETE CASCADE,
+    osm_type        TEXT NOT NULL,
+    osm_id          BIGINT NOT NULL,
+    name            TEXT NOT NULL,
+    latitude        DOUBLE PRECISION NOT NULL,
+    longitude       DOUBLE PRECISION NOT NULL,
+    side            TEXT NOT NULL DEFAULT '',
+    confidence      TEXT NOT NULL,
+    outline         JSONB,
+    fetched_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (service_area_id, osm_type, osm_id)
+);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_areas_latlon   ON service_areas(latitude, longitude);`,
 	`CREATE INDEX IF NOT EXISTS idx_service_roads_road     ON service_roads(road);`,
 }
@@ -541,6 +557,83 @@ func (p *Pool) Operators(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// ReplaceServiceSites replaces every stored OSM site match with sites (keyed
+// by service slug), in one transaction so readers never see a half-done
+// set. Slugs not in the database are skipped.
+func (p *Pool) ReplaceServiceSites(ctx context.Context, sites map[string][]models.Site) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("starting site replacement: %w", err)
+	}
+	defer tx.Rollback(ctx) // no-op after Commit
+
+	// One replacement at a time (the scraper and cmd/osm-sites could
+	// overlap): otherwise both could delete, then both insert, leaving a
+	// mix of two match sets. EXCLUSIVE still lets the web read meanwhile.
+	if _, err := tx.Exec(ctx, `LOCK TABLE service_sites IN EXCLUSIVE MODE`); err != nil {
+		return fmt.Errorf("locking service_sites: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM service_sites`); err != nil {
+		return fmt.Errorf("clearing service_sites: %w", err)
+	}
+	for slug, list := range sites {
+		for _, s := range list {
+			outline, err := json.Marshal(s.Outline)
+			if err != nil {
+				return fmt.Errorf("encoding outline of %s/%d for %s: %w", s.OSMType, s.OSMID, slug, err)
+			}
+			_, err = tx.Exec(ctx, `
+				INSERT INTO service_sites (service_area_id, osm_type, osm_id, name, latitude, longitude, side, confidence, outline)
+				SELECT id, $2, $3, $4, $5, $6, $7, $8, $9 FROM service_areas WHERE slug = $1
+				ON CONFLICT DO NOTHING`,
+				slug, s.OSMType, s.OSMID, s.Name, s.Lat, s.Lon, s.Side, s.Confidence, outline)
+			if err != nil {
+				return fmt.Errorf("storing site %s/%d for %s: %w", s.OSMType, s.OSMID, slug, err)
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("committing site replacement: %w", err)
+	}
+	return nil
+}
+
+// attachSites fills in each service's OSM sites, without outlines (nothing
+// reads them yet; the planned faff measure will).
+func (p *Pool) attachSites(ctx context.Context, services []models.ServiceArea) error {
+	if len(services) == 0 {
+		return nil
+	}
+	index := map[string]int{}
+	var slugs []string
+	for i, sa := range services {
+		index[sa.Slug] = i
+		slugs = append(slugs, sa.Slug)
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT sa.slug, ss.osm_type, ss.osm_id, ss.name, ss.latitude, ss.longitude, ss.side, ss.confidence
+		FROM service_sites ss JOIN service_areas sa ON sa.id = ss.service_area_id
+		WHERE sa.slug = ANY($1)
+		ORDER BY sa.slug, ss.osm_type, ss.osm_id`, slugs)
+	if err != nil {
+		return fmt.Errorf("querying service_sites: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var slug string
+		var s models.Site
+		if err := rows.Scan(&slug, &s.OSMType, &s.OSMID, &s.Name, &s.Lat, &s.Lon, &s.Side, &s.Confidence); err != nil {
+			return fmt.Errorf("reading a service_sites row: %w", err)
+		}
+		i := index[slug]
+		services[i].Sites = append(services[i].Sites, s)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading service_sites: %w", err)
+	}
+	return nil
+}
+
 // ListServices returns services matching opts, ordered by name. A service
 // with only one of latitude/longitude set is returned with both as 0, the same
 // "no coordinates" marker as a service with neither.
@@ -645,7 +738,14 @@ func (p *Pool) ListServices(ctx context.Context, opts ListServicesOptions) ([]mo
 		}
 		out = append(out, sa)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := p.attachSites(ctx, out); err != nil {
+		return nil, fmt.Errorf("loading OSM sites: %w", err)
+	}
+	return out, nil
 }
 
 // Ensure pgx is used (suppress unused import if QueryByRoad isn't called yet)

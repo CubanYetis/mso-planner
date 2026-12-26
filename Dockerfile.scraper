@@ -11,11 +11,12 @@ RUN go mod download
 
 # Copy source and build
 COPY . .
-# geocode-backfill rides along in this image so it can be run as a one-off
-# Job (deploy/k8s/backfill-job.yaml) without an image of its own.
+# geocode-backfill and osm-sites ride along in this image so they can run as one-off
+# Jobs (e.g. deploy/k8s/backfill-job.yaml) without images of their own.
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /bin/scraper ./cmd/scraper \
  && CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /bin/geocode-backfill ./cmd/geocode-backfill \
- && CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /bin/migrate ./cmd/migrate
+ && CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /bin/migrate ./cmd/migrate \
+ && CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /bin/osm-sites ./cmd/osm-sites
 
 # ── Runtime stage ─────────────────────────────────────────────────────────────
 # Distroless: no shell, no package manager — just the binary
@@ -24,5 +25,6 @@ FROM gcr.io/distroless/static-debian12
 COPY --from=builder /bin/scraper /scraper
 COPY --from=builder /bin/geocode-backfill /geocode-backfill
 COPY --from=builder /bin/migrate /migrate
+COPY --from=builder /bin/osm-sites /osm-sites
 
 ENTRYPOINT ["/scraper"]

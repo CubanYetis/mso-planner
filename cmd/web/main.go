@@ -954,7 +954,7 @@ func mapPoints(services []planner.RouteService, stopNumbers map[string]int, itin
 	}
 	var out []mapPoint
 	for _, s := range services {
-		p := mapPoint{Lat: s.Latitude, Lon: s.Longitude, Name: s.Name, URL: s.MSOURL, Stop: stopNumbers[s.Slug]}
+		p := mapPoint{Lat: s.Lat, Lon: s.Lon, Name: s.Name, URL: s.MSOURL, Stop: stopNumbers[s.Slug]}
 		detour := "on route"
 		if !s.OnRoute() {
 			detour = fmt.Sprintf("~%.1f km detour", s.DetourKM())

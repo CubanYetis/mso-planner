@@ -28,6 +28,11 @@ type ServiceArea struct {
 	SiteType           string   // MSO's description, e.g. "Single site located at a junction"
 	MSOType            string   // MSO's kind of site: "motorway", "primary" (A-road), "planned", ...
 
+	// Sites are where the services actually are, from OpenStreetMap's mapped
+	// service areas (one per side for a two-sided site). Empty when none
+	// matched; MSO's Latitude/Longitude is the fallback.
+	Sites []Site
+
 	// Facilities — these come from the detail page
 	Facilities Facilities
 
@@ -85,4 +90,17 @@ type RoadListing struct {
 // Bounds is a latitude/longitude box, e.g. the area around a planned route.
 type Bounds struct {
 	MinLat, MinLon, MaxLat, MaxLon float64
+}
+
+// Site is one mapped service area (or one side of a two-sided one), from
+// OpenStreetMap.
+type Site struct {
+	OSMType    string       `json:"osm_type"` // "way", "relation" or "node"
+	OSMID      int64        `json:"osm_id"`
+	Name       string       `json:"name"`
+	Lat        float64      `json:"lat"` // centre of the mapped area
+	Lon        float64      `json:"lon"`
+	Side       string       `json:"side,omitempty"`    // "northbound" etc. when the OSM name says so
+	Confidence string       `json:"confidence"`        // "name" (names match) or "near" (only candidate close by)
+	Outline    [][2]float64 `json:"outline,omitempty"` // [lat, lon] points of the area's boundary; stored, not listed
 }

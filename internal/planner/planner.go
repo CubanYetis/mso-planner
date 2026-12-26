@@ -22,9 +22,12 @@ import (
 type RouteService struct {
 	models.ServiceArea
 	AlongMeters    float64
-	OffRouteMeters float64  // straight-line distance from the route line
-	Rank           int      // 1 is the best stop on the route
-	Reasons        []string // why it ranks where it does, for badges
+	OffRouteMeters float64 // straight-line distance from the route line
+	// Lat and Lon are where the stop is for this route: the OSM site that
+	// matched it (the traveller's side of a two-sided one), else MSO's point.
+	Lat, Lon float64
+	Rank     int      // 1 is the best stop on the route
+	Reasons  []string // why it ranks where it does, for badges
 }
 
 // AlongKM is AlongMeters in kilometres, for display.
@@ -56,21 +59,76 @@ const routeMatchDistanceMeters = 5000
 // and geocoding error, so it's generous; tune it against real routes.
 const onRouteMeters = 1000
 
+// location is one place a service might be met from the route.
+type location struct {
+	lat, lon  float64
+	direction string // which way the traveller must be going to use it
+}
+
+// siteLocations lists a service's OSM sites as places to meet it.
+//
+// Which way each serves: MSO's direction, except that for a two-way
+// service a site named for a side ("Westbound") serves only that way, so
+// the traveller's own side is the one that matches the route. A one-way
+// service keeps MSO's direction even if its site's name says otherwise:
+// the two can disagree (OSM's "Northbound M2" is MSO's westbound
+// Templepatrick, the road runs north-west), and a nearby match can be the
+// site across the road.
+func siteLocations(sa models.ServiceArea) []location {
+	var out []location
+	for _, s := range sa.Sites {
+		dir := sa.Direction
+		if s.Side != "" && !oneWay(sa.Direction) {
+			dir = s.Side
+		}
+		out = append(out, location{s.Lat, s.Lon, dir})
+	}
+	return out
+}
+
+// oneWay reports whether MSO lists a service as serving one direction only.
+func oneWay(direction string) bool {
+	switch direction {
+	case "northbound", "southbound", "eastbound", "westbound", "clockwise", "anticlockwise":
+		return true
+	}
+	return false
+}
+
+// bestMatch is the location nearest the route among those usable in the
+// direction of travel.
+func bestMatch(locs []location, geometry []geo.Point) (best routeMatch, at location, found bool) {
+	for _, l := range locs {
+		m, ok := nearestOnRoute(l.lat, l.lon, l.direction, geometry)
+		if ok && (!found || m.distMeters < best.distMeters) {
+			best, at, found = m, l, true
+		}
+	}
+	return best, at, found
+}
+
 // ServicesNearRoute returns the services within the matching distance of the
 // route that serve the direction of travel, ordered by how far along the
-// route their closest point falls. Services without coordinates can't be
-// placed and are dropped.
+// route their closest point falls. Each is matched at whichever of its locations
+// fits best (its OSM sites, else MSO's point); services with neither can't
+// be placed and are dropped.
 func ServicesNearRoute(services []models.ServiceArea, geometry []geo.Point) []RouteService {
 	var out []RouteService
 	for _, sa := range services {
-		if sa.Latitude == 0 && sa.Longitude == 0 {
+		best, at, found := bestMatch(siteLocations(sa), geometry)
+		// MSO's point when no site fits: none matched, OSM maps only one
+		// side of a two-way service and this is the other way, or the
+		// only usable site is out of range (that side's carriageway is
+		// met somewhere else on the route).
+		if (!found || best.distMeters > routeMatchDistanceMeters) && (sa.Latitude != 0 || sa.Longitude != 0) {
+			if m, l, ok := bestMatch([]location{{sa.Latitude, sa.Longitude, sa.Direction}}, geometry); ok && (!found || m.distMeters < best.distMeters) {
+				best, at, found = m, l, true
+			}
+		}
+		if !found || best.distMeters > routeMatchDistanceMeters {
 			continue
 		}
-		m, ok := nearestOnRoute(sa.Latitude, sa.Longitude, sa.Direction, geometry)
-		if !ok || m.distMeters > routeMatchDistanceMeters {
-			continue
-		}
-		out = append(out, RouteService{ServiceArea: sa, AlongMeters: m.alongMeters, OffRouteMeters: m.distMeters})
+		out = append(out, RouteService{ServiceArea: sa, AlongMeters: best.alongMeters, OffRouteMeters: best.distMeters, Lat: at.lat, Lon: at.lon})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].AlongMeters < out[j].AlongMeters })
 	return out
