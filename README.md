@@ -15,10 +15,12 @@ mso-planner/
 ├── cmd/
 │   ├── scraper/          # Scraper entrypoint
 │   ├── geocode-backfill/ # One-off: geocode services that have no coordinates
+│   ├── osm-sites/        # Place services on their OpenStreetMap sites (also run by the scraper)
 │   └── web/              # Route-planner web UI (server-rendered, embedded template)
 ├── internal/
 │   ├── geo/            # Nominatim geocoder (rate-limited, Postgres-cached) and OSRM router
 │   ├── models/         # Shared data types
+│   ├── osm/            # Overpass fetch and MSO-to-OSM site matching
 │   ├── scraper/        # MSO scraper (colly-based)
 │   └── db/             # Postgres layer (pgx)
 ├── Dockerfile.scraper
@@ -217,6 +219,22 @@ From [motorwayservices.uk/Services_List](https://motorwayservices.uk/Services_Li
 - Each service listing: name, road, location, operator, MSO rating
 - Each detail page: catering brands, fuel brands, forecourt shops, hotels,
   EV charging, outdoor space, dog-friendly, showers, ATM, play area, HGV access
+
+Then, from OpenStreetMap (one bulk [Overpass](https://overpass-api.de/)
+query, `highway=services` in the UK and Ireland), where each service actually
+is: MSO's grid reference can be the building, the car park or the junction,
+and is one point for both sides of a two-sided site, while OSM maps each
+site's outline, usually per side. Matches are by name within 1.5 km, or the
+only site within 400 m; anything else stays on MSO's point. Route matching
+and map markers use the site on the traveller's side. To refresh just this:
+
+```bash
+go run ./cmd/osm-sites
+```
+
+Expect most motorway services to match and well under half of A-road ones:
+OSM maps many A-road stops as a fuel station or restaurant, not a service
+area. Those keep MSO's point.
 
 ---
 

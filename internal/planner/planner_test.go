@@ -142,3 +142,69 @@ func offsetMeters(lat, lon, meters, bearing float64) (float64, float64) {
 	dLon := meters * math.Sin(rad) / (111_320 * math.Cos(degreesToRadians(lat)))
 	return lat + dLat, lon + dLon
 }
+
+// TestServicesNearRouteUsesSites checks that a service with OSM sites is
+// placed by its sites, not MSO's point, and that a two-sided service is met
+// at the site on the traveller's side.
+func TestServicesNearRouteUsesSites(t *testing.T) {
+	east := []geo.Point{{Lat: 52, Lon: -1}, {Lat: 52, Lon: 0}}
+	west := []geo.Point{{Lat: 52, Lon: 0}, {Lat: 52, Lon: -1}}
+	twoSided := models.ServiceArea{
+		Slug: "two-sided", Direction: "both", Latitude: 52.003, Longitude: -0.5,
+		Sites: []models.Site{
+			{Name: "Eastbound", Side: "eastbound", Lat: 51.999, Lon: -0.501},
+			{Name: "Westbound", Side: "westbound", Lat: 52.001, Lon: -0.499},
+		},
+	}
+	// MSO's point is 8 km off the route (too far to match); its site isn't.
+	misplaced := models.ServiceArea{
+		Slug: "misplaced", Direction: "both", Latitude: 52.072, Longitude: -0.3,
+		Sites: []models.Site{{Name: "Real Site", Lat: 52.0005, Lon: -0.3}},
+	}
+	noSites := models.ServiceArea{Slug: "no-sites", Direction: "both", Latitude: 52.002, Longitude: -0.7}
+
+	tests := []struct {
+		name     string
+		route    []geo.Point
+		sa       models.ServiceArea
+		lat, lon float64 // where it should be placed
+	}{
+		{"eastbound traveller gets the eastbound side", east, twoSided, 51.999, -0.501},
+		{"westbound traveller gets the westbound side", west, twoSided, 52.001, -0.499},
+		{"a site wins over MSO's point", east, misplaced, 52.0005, -0.3},
+		{"no sites: MSO's point", east, noSites, 52.002, -0.7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ServicesNearRoute([]models.ServiceArea{tt.sa}, tt.route)
+			if len(got) != 1 {
+				t.Fatalf("matched %d services, want 1", len(got))
+			}
+			if got[0].Lat != tt.lat || got[0].Lon != tt.lon {
+				t.Errorf("placed at %v,%v, want %v,%v", got[0].Lat, got[0].Lon, tt.lat, tt.lon)
+			}
+			if got[0].OffRouteMeters > 300 {
+				t.Errorf("OffRouteMeters = %.0f, want it measured from where it was placed (<300)", got[0].OffRouteMeters)
+			}
+		})
+	}
+
+	// OSM maps only the westbound side of a two-way service: eastbound
+	// travellers still get it, at MSO's point.
+	halfMapped := models.ServiceArea{Slug: "half-mapped", Direction: "both", Latitude: 52.002, Longitude: -0.5,
+		Sites: []models.Site{{Side: "westbound", Lat: 52.001, Lon: -0.5}}}
+	if got := ServicesNearRoute([]models.ServiceArea{halfMapped}, east); len(got) != 1 || got[0].Lat != 52.002 {
+		t.Errorf("half-mapped two-way service, eastbound: got %+v, want it at MSO's point", got)
+	}
+
+	// MSO says one-way; the site's name disagrees. MSO's direction wins:
+	// the site gives only the position.
+	oneWayService := models.ServiceArea{Slug: "one-way", Direction: "eastbound", Latitude: 52.002, Longitude: -0.5,
+		Sites: []models.Site{{Side: "westbound", Lat: 52.001, Lon: -0.5}}}
+	if got := ServicesNearRoute([]models.ServiceArea{oneWayService}, east); len(got) != 1 || got[0].Lat != 52.001 {
+		t.Errorf("one-way service, its direction: got %+v, want it at its site", got)
+	}
+	if got := ServicesNearRoute([]models.ServiceArea{oneWayService}, west); len(got) != 0 {
+		t.Errorf("one-way eastbound service matched a westbound route")
+	}
+}

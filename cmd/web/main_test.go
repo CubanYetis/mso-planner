@@ -354,17 +354,21 @@ func TestMapPoints(t *testing.T) {
 		AlongMeters:    89000,
 		Rank:           2,
 		OffRouteMeters: 100,
+		// Where the route met it (its OSM site), not MSO's point: the
+		// marker goes here.
+		Lat: 52.501, Lon: -1.002,
 	}
 	other := planner.RouteService{
 		ServiceArea:    models.ServiceArea{Slug: "other", Name: "Other Services", Latitude: 52.6, Longitude: -1.04},
 		AlongMeters:    100000,
 		Rank:           1,
 		OffRouteMeters: 2700,
+		Lat:            52.6, Lon: -1.04,
 	}
 	itinerary := []planner.Stop{{At: 67 * time.Minute, Service: stop}}
 	got := mapPoints([]planner.RouteService{stop, other}, map[string]int{"stop": 1}, itinerary)
 	want := []mapPoint{
-		{Lat: 52.5, Lon: -1, Name: "Stop Services", Stop: 1, Label: "Stop 1 · 1h07 · 89 km · on route"},
+		{Lat: 52.501, Lon: -1.002, Name: "Stop Services", Stop: 1, Label: "Stop 1 · 1h07 · 89 km · on route"},
 		{Lat: 52.6, Lon: -1.04, Name: "Other Services", Label: "Rank #1 · 100 km · ~5.4 km detour"},
 	}
 	if !reflect.DeepEqual(got, want) {

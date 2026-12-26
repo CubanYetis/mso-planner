@@ -848,3 +848,75 @@ func rollback(t *testing.T, tx pgx.Tx) {
 		t.Errorf("rolling back: %v", err)
 	}
 }
+
+// TestServiceSites stores OSM site matches, reads them back with the
+// services, and checks a second sync replaces the first rather than adding
+// to it.
+func TestServiceSites(t *testing.T) {
+	ctx := testContext(t)
+	p, err := Connect(ctx, freshSchemaDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"two-sided", "unmapped"} {
+		var id int64
+		if err := p.pool.QueryRow(ctx, `
+			INSERT INTO service_areas (slug, name, mso_url, road, direction, latitude, longitude)
+			VALUES ($1, $1, 'https://example.com/'||$1, 'M4', 'both', 51.5, -2.1) RETURNING id
+		`, slug).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.pool.Exec(ctx, `INSERT INTO facilities (service_area_id) VALUES ($1)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	east := models.Site{OSMType: "way", OSMID: 2, Name: "East", Lat: 51.51, Lon: -2.15, Side: "eastbound", Confidence: "name",
+		Outline: [][2]float64{{51.5, -2.1}, {51.6, -2.2}}}
+	west := models.Site{OSMType: "way", OSMID: 1, Name: "West", Lat: 51.50, Lon: -2.16, Side: "westbound", Confidence: "name"}
+	err = p.ReplaceServiceSites(ctx, map[string][]models.Site{
+		"two-sided":     {east, west},
+		"unmapped":      nil,
+		"not-a-service": {west}, // skipped, not an error
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sites := func() map[string][]models.Site {
+		services, err := p.ListServices(ctx, ListServicesOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]models.Site{}
+		for _, sa := range services {
+			out[sa.Slug] = sa.Sites
+		}
+		return out
+	}
+	got := sites()
+	// Listed without outlines (nothing reads them yet).
+	east.Outline = nil
+	if want := []models.Site{west, east}; !reflect.DeepEqual(got["two-sided"], want) {
+		t.Errorf("two-sided: got %+v\nwant %+v", got["two-sided"], want)
+	}
+	if got["unmapped"] != nil {
+		t.Errorf("unmapped: got %+v, want no sites", got["unmapped"])
+	}
+	var outline string
+	if err := p.pool.QueryRow(ctx, `SELECT outline::text FROM service_sites WHERE osm_id = 2`).Scan(&outline); err != nil || outline != "[[51.5, -2.1], [51.6, -2.2]]" {
+		t.Errorf("stored outline = %q (%v)", outline, err)
+	}
+
+	if err := p.ReplaceServiceSites(ctx, map[string][]models.Site{"unmapped": {west}}); err != nil {
+		t.Fatal(err)
+	}
+	got = sites()
+	if len(got["two-sided"]) != 0 || len(got["unmapped"]) != 1 {
+		t.Errorf("after a second sync: %+v, want only unmapped's one site", got)
+	}
+}
