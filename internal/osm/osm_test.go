@@ -8,7 +8,7 @@ import (
 	"github.com/BigRedS/mso-planner/internal/models"
 )
 
-// overpassFixture is shaped like Overpass's "out tags geom" JSON: a node, a
+// overpassFixture is shaped like Overpass's "out body geom" JSON: a node, a
 // way with bounds and geometry, and a relation whose outline is its outer
 // member.
 const overpassFixture = `{"elements":[

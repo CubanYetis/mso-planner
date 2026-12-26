@@ -197,6 +197,14 @@ func TestServicesNearRouteUsesSites(t *testing.T) {
 		t.Errorf("half-mapped two-way service, eastbound: got %+v, want it at MSO's point", got)
 	}
 
+	// Same, on a route that comes back west further north: the westbound
+	// site matches that distant return leg, out of range, which mustn't
+	// stop MSO's point matching the near eastbound leg.
+	outAndBack := []geo.Point{{Lat: 52, Lon: -1}, {Lat: 52, Lon: 0}, {Lat: 52.1, Lon: 0}, {Lat: 52.1, Lon: -1}}
+	if got := ServicesNearRoute([]models.ServiceArea{halfMapped}, outAndBack); len(got) != 1 || got[0].Lat != 52.002 {
+		t.Errorf("half-mapped, out and back: got %+v, want it at MSO's point", got)
+	}
+
 	// MSO says one-way; the site's name disagrees. MSO's direction wins:
 	// the site gives only the position.
 	oneWayService := models.ServiceArea{Slug: "one-way", Direction: "eastbound", Latitude: 52.002, Longitude: -0.5,

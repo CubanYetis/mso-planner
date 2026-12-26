@@ -116,10 +116,14 @@ func ServicesNearRoute(services []models.ServiceArea, geometry []geo.Point) []Ro
 	var out []RouteService
 	for _, sa := range services {
 		best, at, found := bestMatch(siteLocations(sa), geometry)
-		// MSO's point when no site fits: none matched, or OSM maps only
-		// one side of a two-way service and this is the other way.
-		if !found && (sa.Latitude != 0 || sa.Longitude != 0) {
-			best, at, found = bestMatch([]location{{sa.Latitude, sa.Longitude, sa.Direction}}, geometry)
+		// MSO's point when no site fits: none matched, OSM maps only one
+		// side of a two-way service and this is the other way, or the
+		// only usable site is out of range (that side's carriageway is
+		// met somewhere else on the route).
+		if (!found || best.distMeters > routeMatchDistanceMeters) && (sa.Latitude != 0 || sa.Longitude != 0) {
+			if m, l, ok := bestMatch([]location{{sa.Latitude, sa.Longitude, sa.Direction}}, geometry); ok && (!found || m.distMeters < best.distMeters) {
+				best, at, found = m, l, true
+			}
 		}
 		if !found || best.distMeters > routeMatchDistanceMeters {
 			continue

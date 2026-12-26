@@ -109,13 +109,22 @@ func containsAll(have, want []string) bool {
 	return true
 }
 
-// sides maps words that name a side of the road to its direction.
-var sides = map[string]string{
-	"northbound": "northbound", "north": "northbound",
-	"southbound": "southbound", "south": "southbound",
-	"eastbound": "eastbound", "east": "eastbound",
-	"westbound": "westbound", "west": "westbound",
-	"clockwise": "clockwise", "anticlockwise": "anticlockwise",
+// sideWord is the direction a word names ("north" or "northbound" is
+// "northbound"), or "" for any other word.
+func sideWord(w string) string {
+	switch w {
+	case "north", "northbound":
+		return "northbound"
+	case "south", "southbound":
+		return "southbound"
+	case "east", "eastbound":
+		return "eastbound"
+	case "west", "westbound":
+		return "westbound"
+	case "clockwise", "anticlockwise":
+		return w
+	}
+	return ""
 }
 
 // sideOf reads a side from an OSM name: only the explicit "...bound" and
@@ -124,7 +133,7 @@ var sides = map[string]string{
 func sideOf(name string) string {
 	for _, t := range nameTokens(name) {
 		if strings.HasSuffix(t, "bound") || t == "clockwise" || t == "anticlockwise" {
-			if s, ok := sides[t]; ok {
+			if s := sideWord(t); s != "" {
 				return s
 			}
 		}
@@ -137,12 +146,12 @@ func sideOf(name string) string {
 func serviceSide(sa models.ServiceArea) string {
 	for _, m := range parenthetical.FindAllString(sa.Name, -1) {
 		for _, t := range nameTokens(m) {
-			if s, ok := sides[t]; ok {
+			if s := sideWord(t); s != "" {
 				return s
 			}
 		}
 	}
-	if _, ok := sides[sa.Direction]; ok && strings.HasSuffix(sa.Direction, "bound") {
+	if strings.HasSuffix(sa.Direction, "bound") && sideWord(sa.Direction) != "" {
 		return sa.Direction
 	}
 	return ""

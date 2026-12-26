@@ -563,18 +563,24 @@ func (p *Pool) Operators(ctx context.Context) ([]string, error) {
 func (p *Pool) ReplaceServiceSites(ctx context.Context, sites map[string][]models.Site) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("starting site replacement: %w", err)
 	}
 	defer tx.Rollback(ctx) // no-op after Commit
 
+	// One replacement at a time (the scraper and cmd/osm-sites could
+	// overlap): otherwise both could delete, then both insert, leaving a
+	// mix of two match sets. EXCLUSIVE still lets the web read meanwhile.
+	if _, err := tx.Exec(ctx, `LOCK TABLE service_sites IN EXCLUSIVE MODE`); err != nil {
+		return fmt.Errorf("locking service_sites: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM service_sites`); err != nil {
-		return err
+		return fmt.Errorf("clearing service_sites: %w", err)
 	}
 	for slug, list := range sites {
 		for _, s := range list {
 			outline, err := json.Marshal(s.Outline)
 			if err != nil {
-				return err
+				return fmt.Errorf("encoding outline of %s/%d for %s: %w", s.OSMType, s.OSMID, slug, err)
 			}
 			_, err = tx.Exec(ctx, `
 				INSERT INTO service_sites (service_area_id, osm_type, osm_id, name, latitude, longitude, side, confidence, outline)
@@ -586,7 +592,10 @@ func (p *Pool) ReplaceServiceSites(ctx context.Context, sites map[string][]model
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("committing site replacement: %w", err)
+	}
+	return nil
 }
 
 // attachSites fills in each service's OSM sites, without outlines (nothing
@@ -607,19 +616,22 @@ func (p *Pool) attachSites(ctx context.Context, services []models.ServiceArea) e
 		WHERE sa.slug = ANY($1)
 		ORDER BY sa.slug, ss.osm_type, ss.osm_id`, slugs)
 	if err != nil {
-		return err
+		return fmt.Errorf("querying service_sites: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var slug string
 		var s models.Site
 		if err := rows.Scan(&slug, &s.OSMType, &s.OSMID, &s.Name, &s.Lat, &s.Lon, &s.Side, &s.Confidence); err != nil {
-			return err
+			return fmt.Errorf("reading a service_sites row: %w", err)
 		}
 		i := index[slug]
 		services[i].Sites = append(services[i].Sites, s)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading service_sites: %w", err)
+	}
+	return nil
 }
 
 // ListServices returns services matching opts, ordered by name. A service

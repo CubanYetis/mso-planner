@@ -16,13 +16,14 @@ import (
 const DefaultOverpassURL = "https://overpass-api.de/api/interpreter"
 
 // serviceAreasQuery fetches every mapped motorway/trunk service area in the
-// UK and Ireland (MSO's coverage), with outlines. Only highway=services:
+// UK and Ireland (MSO's coverage), with outlines. "body", not "tags":
+// only body output includes a relation's members, where its outline is. Only highway=services:
 // highway=rest_area is mostly lay-bys, which would crowd the "only one
 // close by" matching rule without adding real sites.
 const serviceAreasQuery = `[out:json][timeout:180];
 area["ISO3166-1"~"^(GB|IE)$"][admin_level=2]->.countries;
 nwr["highway"="services"](area.countries);
-out tags geom;`
+out body geom;`
 
 // URLFromEnv is OVERPASS_URL, or the public server when it's unset.
 func URLFromEnv() string {
@@ -52,7 +53,7 @@ func (c *Client) Fetch(ctx context.Context) ([]Feature, error) {
 	form := url.Values{"data": {serviceAreasQuery}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("building Overpass request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", c.userAgent)

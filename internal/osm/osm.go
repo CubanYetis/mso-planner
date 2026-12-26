@@ -28,7 +28,7 @@ type Feature struct {
 	Outline [][2]float64 // [lat, lon]; empty for a node
 }
 
-// overpassResponse is the part of Overpass's "out tags geom" JSON we use.
+// overpassResponse is the part of Overpass's "out body geom" JSON we use.
 type overpassResponse struct {
 	Elements []struct {
 		Type   string            `json:"type"`
@@ -56,9 +56,11 @@ type overpassResponse struct {
 	} `json:"elements"`
 }
 
-// ParseFeatures reads an Overpass "out tags geom" response. A feature's
+// ParseFeatures reads an Overpass "out body geom" response. A feature's
 // centre is the middle of its bounding box (its node position for a node);
 // its outline is the way's geometry, or a relation's first outer member.
+// type=site relations (Tebay, Gloucester) list their ways with no role, so
+// get no outline; phase 2's "inside the site" test will need their ways.
 func ParseFeatures(body []byte) ([]Feature, error) {
 	var r overpassResponse
 	if err := json.Unmarshal(body, &r); err != nil {

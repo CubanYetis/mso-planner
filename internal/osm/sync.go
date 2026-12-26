@@ -42,7 +42,7 @@ func Sync(ctx context.Context, pool *db.Pool, client *Client) (Report, error) {
 	}
 	services, err := pool.ListServices(ctx, db.ListServicesOptions{Limit: db.MaxListLimit})
 	if err != nil {
-		return Report{}, err
+		return Report{}, fmt.Errorf("listing services to match: %w", err)
 	}
 
 	r := Report{Features: len(features), Services: len(services)}
@@ -60,7 +60,7 @@ func Sync(ctx context.Context, pool *db.Pool, client *Client) (Report, error) {
 		sites[sa.Slug] = matched
 	}
 	if err := pool.ReplaceServiceSites(ctx, sites); err != nil {
-		return Report{}, err
+		return Report{}, fmt.Errorf("storing site matches: %w", err)
 	}
 	return r, nil
 }
